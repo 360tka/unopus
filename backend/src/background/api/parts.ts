@@ -508,10 +508,29 @@ export const mutations = {
 				throw new Error('Could not create new part while cloning.')
 			}
 
-			await piecesMutations.cloneFromPartToPart({
+			const cloneResult = await piecesMutations.cloneFromPartToPart({
 				fromPartId: sourcePart.id,
 				toPartId: addNewPart.result.id
 			})
+
+			if (cloneResult.error) {
+				console.error(cloneResult.error)
+				// Never delete the source when its pieces did not survive — the move failed.
+				// Best-effort cleanup of the piece-less (or partially filled) new part.
+				try {
+					await mutations.delete({ id: addNewPart.result.id })
+				} catch (cleanupError) {
+					console.error('Failed to clean up incomplete moved part', cleanupError)
+				}
+				throw new Error('Copying the pieces into the moved part failed')
+			}
+
+			try {
+				await syncStoryDurationsForPart(addNewPart.result.id, {})
+			} catch (error) {
+				console.error('Failed to sync story durations for moved part', addNewPart.result.id, error)
+				throw error instanceof Error ? error : new Error(String(error))
+			}
 
 			await mutations.delete({ id: sourcePart.id })
 
