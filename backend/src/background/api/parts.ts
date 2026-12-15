@@ -370,7 +370,8 @@ export const mutations = {
 							rundownId: targetRundownId,
 							segmentId: targetSegmentId,
 							name: `${sourcePart.name}${!payload.preserveName ? ' Copy' : ''}`,
-							id: undefined
+							id: undefined,
+							presetPieces: []
 						},
 						options
 					)
@@ -499,7 +500,8 @@ export const mutations = {
 				duration: sourcePart.duration,
 				durationMode: sourcePart.durationMode,
 				id: uuid(),
-				payload: {}
+				payload: {},
+				presetPieces: []
 			})
 
 			if (!addNewPart.result) {

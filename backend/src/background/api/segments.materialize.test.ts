@@ -136,7 +136,12 @@ describe('segment preset materialization', () => {
 			})
 			assert.equal(copied.error, undefined)
 			assert.ok(copied.result)
-			assert.equal(partsForSegment(copied.result.segment.id).length, intro.length)
+			const copiedParts = partsForSegment(copied.result.segment.id)
+			assert.equal(copiedParts.length, intro.length)
+			assert.deepEqual(
+				copiedParts.map((part) => pieceTypes(part)),
+				intro.map((part) => pieceTypes(part))
+			)
 		} finally {
 			const segmentIds = (
 				db.prepare(`SELECT id FROM segments WHERE rundownId = ?`).all(rundownId) as Array<{ id: string }>
