@@ -968,6 +968,20 @@ async function handlePartMove(payload: MutationPartMove, editor?: SessionUser) {
 		returnedError = e
 	}
 
+	if (returnedResult && returnedError) {
+		// The move committed in SQLite but a later step failed (e.g. Core delivery).
+		// The operator must know air state can diverge — the warning rides the ack
+		// as a transient field; it is never persisted.
+		return {
+			result: {
+				...returnedResult,
+				coreSyncWarning:
+					'Part moved, but updating Sofie Core failed — the on-air rundown may be out of date until the next successful sync.',
+			},
+			error: returnedError,
+		}
+	}
+
 	return { result: returnedResult, error: returnedError }
 }
 async function handlePartReorder(payload: MutationReorder<MutationPartUpdate>) {

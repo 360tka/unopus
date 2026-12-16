@@ -107,6 +107,13 @@ export function SidebarSegment({ segment }: { segment: Segment }) {
 					await navigate({
 						to: `/rundown/${segment.rundownId}/segment/${newPart.segmentId}/part/${newPart.id}`
 					})
+					const coreSyncWarning = (newPart as Part & { coreSyncWarning?: string }).coreSyncWarning
+					if (coreSyncWarning) {
+						toasts.show({
+							headerContent: 'Reordering part',
+							bodyContent: coreSyncWarning
+						})
+					}
 				})
 				.catch((e) => {
 					console.error(e)
