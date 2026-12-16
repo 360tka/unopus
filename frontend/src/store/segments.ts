@@ -105,6 +105,7 @@ export const removeSegment = createAppAsyncThunk(
 
 interface SegmentsState {
 	rundownId: string | null
+	loadRequestId: string | null
 	segments: Segment[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -125,6 +126,7 @@ const segmentsSlice = createSlice({
 	name: 'segments',
 	initialState: {
 		rundownId: null,
+		loadRequestId: null,
 		segments: [],
 		status: 'idle',
 		error: null
@@ -144,6 +146,7 @@ const segmentsSlice = createSlice({
 		builder
 			.addCase(loadSegments.pending, (state, action) => {
 				state.status = 'pending'
+				state.loadRequestId = action.meta.requestId
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.
 				state.rundownId = action.meta.arg.rundownId
@@ -153,14 +156,14 @@ const segmentsSlice = createSlice({
 			.addCase(loadSegments.fulfilled, (state, action) => {
 				// A late settlement for a rundown the user has already left must not
 				// overwrite the rows of the one now loaded.
-				if (action.meta.arg.rundownId !== state.rundownId) return
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'succeeded'
 				state.rundownId = action.payload.rundownId
 				state.segments = action.payload.segments
 				state.error = null
 			})
 			.addCase(loadSegments.rejected, (state, action) => {
-				if (action.meta.arg.rundownId !== state.rundownId) return
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.segments = []

@@ -31,18 +31,35 @@ function RouteComponent() {
 	// Bounded automatic retry: a failed load stays failed (the rejected state keeps
 	// the requested rundown id, so the effect does not loop) — retry a few times
 	// with a delay, then stop. Navigating to another rundown resets the budget.
-	const retryBudgetRef = useRef<{ rundownId: string; attempts: number }>({ rundownId, attempts: 0 })
+	// Bounded automatic retry per resource: one resource's failures must not
+	// consume another's recovery attempts. Navigating to another rundown resets
+	// all budgets.
+	const retryBudgetRef = useRef<{ rundownId: string; attempts: Record<string, number> }>({
+		rundownId,
+		attempts: { segments: 0, parts: 0, pieces: 0 }
+	})
 	useEffect(() => {
 		if (retryBudgetRef.current.rundownId !== rundownId) {
-			retryBudgetRef.current = { rundownId, attempts: 0 }
+			retryBudgetRef.current = { rundownId, attempts: { segments: 0, parts: 0, pieces: 0 } }
 		}
 		const failed = [segmentsStatus, partsStatus, piecesStatus].some((status) => status === 'failed')
-		if (!failed || retryBudgetRef.current.attempts >= 2) return
-		retryBudgetRef.current.attempts += 1
+		if (!failed) return
+		const retryable = (
+			[
+				['segments', segmentsStatus],
+				['parts', partsStatus],
+				['pieces', piecesStatus]
+			] as const
+		).filter(([key, status]) => status === 'failed' && retryBudgetRef.current.attempts[key] < 2)
+		if (!retryable.length) return
 		const timer = setTimeout(() => {
-			if (segmentsStatus === 'failed') dispatch(loadSegments({ rundownId }))
-			if (partsStatus === 'failed') dispatch(loadParts({ rundownId }))
-			if (piecesStatus === 'failed') dispatch(loadPieces({ rundownId }))
+			// Increment only when the retry actually fires — a cancelled timer
+			// (unmount, status change) must not consume the budget.
+			for (const [key] of retryable) retryBudgetRef.current.attempts[key] += 1
+			if (segmentsStatus === 'failed' && retryable.some(([k]) => k === 'segments'))
+				dispatch(loadSegments({ rundownId }))
+			if (partsStatus === 'failed' && retryable.some(([k]) => k === 'parts')) dispatch(loadParts({ rundownId }))
+			if (piecesStatus === 'failed' && retryable.some(([k]) => k === 'pieces')) dispatch(loadPieces({ rundownId }))
 		}, 3000)
 		return () => clearTimeout(timer)
 	}, [segmentsStatus, partsStatus, piecesStatus, rundownId, dispatch])

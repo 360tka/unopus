@@ -72,6 +72,39 @@ function deleteFailedPresetSegment(segmentId: string): void {
 const staleCoreSegments = new Map<string, Map<string, number>>()
 let staleSegmentRevisionCounter = 0
 
+// Serialize every Core segment write. Deferred replays re-read child state inside
+// their queued task, so an older replay can never overwrite a newer delivered
+// write with stale content — the regression class is closed by construction.
+let coreSendChain: Promise<void> = Promise.resolve()
+function enqueueCoreSend<T>(fn: () => Promise<T>): Promise<T> {
+	const result = coreSendChain.then(fn)
+	coreSendChain = result.then(
+		() => undefined,
+		() => undefined
+	)
+	return result
+}
+
+// Source segment → destination segments that must be published first. Created
+// at move cutover: no state of the source may reach Core until every destination
+// carries its story, or a story vanishes from air. A source can owe several
+// destinations when multiple stories leave it before the first one publishes.
+const segmentPublishDependencies = new Map<string, Set<string>>()
+
+export function deferSegmentUntilPublished(sourceSegmentId: string, destinationSegmentId: string): void {
+	if (sourceSegmentId === destinationSegmentId) return
+	const destinations = segmentPublishDependencies.get(sourceSegmentId) ?? new Set<string>()
+	destinations.add(destinationSegmentId)
+	segmentPublishDependencies.set(sourceSegmentId, destinations)
+}
+
+function clearDependenciesFor(publishedSegmentId: string): void {
+	for (const [source, destinations] of [...segmentPublishDependencies]) {
+		destinations.delete(publishedSegmentId)
+		if (!destinations.size) segmentPublishDependencies.delete(source)
+	}
+}
+
 export function markSegmentStale(rundownId: string, segmentId: string): void {
 	let entries = staleCoreSegments.get(rundownId)
 	if (!entries) {
@@ -115,55 +148,56 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 	if (!entries) return
 	for (const [segmentId, revision] of [...entries]) {
 		if (segmentId === exceptSegmentId) continue
-		// Delete-before-attempt, revision-checked: a failure re-marked while this
-		// replay is in flight bumps the revision, survives, and triggers a later pass.
+		// The scan snapshot is revision-checked: re-marked entries are left for a
+		// later pass. Entries stay in the map during the attempt — only a success
+		// clears exactly the revision it delivered, so newer failure markers survive.
 		if (entries.get(segmentId) !== revision) continue
-		entries.delete(segmentId)
+		// A deferred source must not be replayed while its destination publication
+		// is still pending — the dependency, not map order, enforces the move's
+		// no-omission policy.
+		if (segmentPublishDependencies.has(segmentId)) continue
 		try {
 			const probe = probeSegmentRaw(segmentId)
 			if (probe.state === 'error') {
-				// Operational read failure — nothing is proven; keep retrying.
-				markSegmentStale(rundownId, segmentId)
+				// Operational read failure — nothing is proven. Keep the entry and
+				// move on: dependencies are explicit, so independent entries must not
+				// starve behind one unreadable segment.
 				continue
 			}
 			if (probe.state === 'ok' && probe.segment.rundownId === rundownId && !probe.segment.float) {
-				const mutated = await mutateSegment(probe.segment)
-				try {
-					await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, mutated)
-				} catch (updateError) {
-					// Core rejects updates for segments it never received (e.g. the
-					// original unfloat-create failed) — publish it as a create instead.
-					await coreHandler.core.coreMethods.dataSegmentCreate(rundownId, mutated).catch(() => {
-						throw updateError
-					})
-				}
+				// Child state is read inside the serialized task — the replay always
+				// carries the newest truth at the moment it is written.
+				const currentSegment = probe.segment
+				const replaySent = await enqueueCoreSend(async () => {
+					// Re-checked at execution time: a dependency registered while this
+					// replay waited in the queue must still hold the write back.
+					if (segmentPublishDependencies.has(segmentId)) return false
+					const mutated = await mutateSegment(currentSegment)
+					try {
+						await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, mutated)
+					} catch (updateError) {
+						// Core rejects updates for segments it never received (e.g. the
+						// original unfloat-create failed) — publish it as a create instead.
+						await coreHandler.core.coreMethods.dataSegmentCreate(rundownId, mutated).catch(() => {
+							throw updateError
+						})
+					}
+					return true
+				})
+				if (!replaySent) continue
 			} else {
 				// Confirmed missing, floated, or re-homed under another rundown — Core
 				// should not carry it here. Never send its content across rundowns.
-				await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
+				await enqueueCoreSend(() => coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId))
 			}
-			// The replay carried the state read above; if SQLite moved on while it was
-			// in flight, the convergence it achieved is already outdated — re-mark so a
-			// later pass publishes the newer truth.
-			if (probe.state === 'ok') {
-				const after = probeSegmentRaw(segmentId)
-				if (after.state === 'error') {
-					markSegmentStale(rundownId, segmentId)
-				} else if (
-					(after.state === 'missing' && probe.state === 'ok') ||
-					(after.state === 'ok' && after.documentText !== probe.documentText)
-				) {
-					markSegmentStale(rundownId, segmentId)
-				}
-			}
+			if (entries.get(segmentId) === revision) entries.delete(segmentId)
+			clearDependenciesFor(segmentId)
 		} catch (error) {
 			console.error('Failed to resync stale segment', segmentId, error)
 			markSegmentStale(rundownId, segmentId)
-			// Stop at the first failure: retries run in insertion order and a later
-			// entry can depend on an earlier one (a move's source retirement must not
-			// reach Core before its destination is published). Remaining entries are
-			// retried on the next successful send.
-			break
+			// Keep going: ordering is enforced by explicit dependencies, so an
+			// independent entry must not starve behind one failing segment.
+			continue
 		}
 	}
 	// Delete only if this exact map is still registered — a later failure may have
@@ -171,46 +205,77 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 	if (!entries.size && staleCoreSegments.get(rundownId) === entries) staleCoreSegments.delete(rundownId)
 }
 
-export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Segment) {
+export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Segment): Promise<boolean> {
 	const rd = await rundownMutations.read({ id: newSegment.rundownId })
 	if (rd.result && !Array.isArray(rd.result) && rd.result.sync === false) {
-		return
+		// Nothing is owed to Core for an unsynced rundown — report as published so
+		// callers behave exactly as before, and drop any publication dependencies:
+		// they are vacuous while nothing is delivered, and a later sync-on performs
+		// a full rundown publish anyway.
+		clearDependenciesFor(newSegment.id)
+		return true
+	}
+
+	// Fast-path check — the authoritative one runs inside the queued task below.
+	if (segmentPublishDependencies.has(newSegment.id)) {
+		// A source whose move destination has not published yet must not go out at
+		// all — even for unrelated direct edits, the full-state write would omit the
+		// moved story. Defer it; recovery delivers once the dependency clears.
+		markSegmentStale(newSegment.rundownId, newSegment.id)
+		return false
 	}
 
 	// Capture the retry revision before sending: a failure re-marked while this
 	// send is in flight carries state this send does not — its marker must survive.
 	const revisionBeforeSend = staleCoreSegments.get(newSegment.rundownId)?.get(newSegment.id)
 
-	let sent = false
+	type SendOutcome = 'sent' | 'deferred' | 'noop'
+	let outcome: SendOutcome
 	try {
-		if (oldSegment.float && !newSegment.float) {
-			await coreHandler.core.coreMethods.dataSegmentCreate(
-				newSegment.rundownId,
-				await mutateSegment(newSegment)
-			)
-			sent = true
-		} else if (!oldSegment.float && newSegment.float) {
-			await coreHandler.core.coreMethods.dataSegmentDelete(newSegment.rundownId, newSegment.id)
-			sent = true
-		} else if (!oldSegment.float && !newSegment.float) {
-			await coreHandler.core.coreMethods.dataSegmentUpdate(
-				newSegment.rundownId,
-				await mutateSegment(newSegment)
-			)
-			sent = true
-		}
+		outcome = await enqueueCoreSend<SendOutcome>(async () => {
+			// Re-checked at execution time: a move can register its dependency while
+			// this write is still waiting in the queue — the write must not publish
+			// a source state that omits the moved story.
+			if (segmentPublishDependencies.has(newSegment.id)) return 'deferred'
+			if (oldSegment.float && !newSegment.float) {
+				await coreHandler.core.coreMethods.dataSegmentCreate(
+					newSegment.rundownId,
+					await mutateSegment(newSegment)
+				)
+				return 'sent'
+			}
+			if (!oldSegment.float && newSegment.float) {
+				await coreHandler.core.coreMethods.dataSegmentDelete(newSegment.rundownId, newSegment.id)
+				return 'sent'
+			}
+			if (!oldSegment.float && !newSegment.float) {
+				await coreHandler.core.coreMethods.dataSegmentUpdate(
+					newSegment.rundownId,
+					await mutateSegment(newSegment)
+				)
+				return 'sent'
+			}
+			return 'noop'
+		})
 	} catch (error) {
 		markSegmentStale(newSegment.rundownId, newSegment.id)
 		throw error
 	}
 
+	if (outcome === 'deferred') {
+		markSegmentStale(newSegment.rundownId, newSegment.id)
+		return false
+	}
+	const sent = outcome === 'sent'
+
 	// A float→float diff sends nothing and proves nothing about connectivity —
 	// in particular it must not clear a pending retry for this segment.
-	if (!sent) return
+	if (!sent) return false
 
 	// This send converged one segment — use the working connection to heal any
 	// others still diverged in this rundown (e.g. a story moved on after an
 	// earlier move could not retire its original segment).
+	if (sent) clearDependenciesFor(newSegment.id)
 	const entries = staleCoreSegments.get(newSegment.rundownId)
 	if (entries) {
 		// Clear only when the marker is still exactly the one this send could cover —
@@ -218,6 +283,7 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		if (entries.get(newSegment.id) === revisionBeforeSend) entries.delete(newSegment.id)
 		await flushStaleSegments(newSegment.rundownId, newSegment.id)
 	}
+	return sent
 }
 
 export const mutations = {
@@ -1010,7 +1076,10 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 }
 
 export async function getMutatedSegmentsFromRundown(rundownId: string): Promise<MutatedSegment[]> {
-	const { result: segments } = await mutations.read({ rundownId })
+	// Same contract as the part read below: a failed read must never become an
+	// empty segment list in a full-state rundown publish.
+	const { result: segments, error } = await mutations.read({ rundownId })
+	if (error) throw error
 
 	if (segments && Array.isArray(segments)) {
 		const active = segments.filter((segment) => !segment.float)

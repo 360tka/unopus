@@ -59,15 +59,21 @@ export const addNewPart = createAppAsyncThunk(
 )
 export const copyPart = createAppAsyncThunk(
 	'pieces/copyPart',
-	async (payload: MutationPartCopy, { dispatch }) => {
+	async (payload: MutationPartCopy, { dispatch, getState }) => {
 		const partResult = (await ipcAPI.copyPart(payload)) as Part | { error?: string } | undefined
 		// Same contract as move: the socket sends `{ error }` when the copy was
 		// refused or rolled back — never insert that into the store as a part.
 		if (!partResult || typeof (partResult as Part).id !== 'string') {
 			// Pieces may have been cloned before a later copy step failed — reload
-			// both so the store reflects SQLite truth either way.
-			await dispatch(loadParts({ rundownId: payload.rundownId }))
-			await dispatch(loadPieces({ rundownId: payload.rundownId }))
+			// both so the store reflects SQLite truth either way. But only while this
+			// rundown is still the active one: reloading after the user navigated away
+			// would hijack the shared slices back to the abandoned rundown.
+			if (getState().parts.rundownId === payload.rundownId) {
+				await dispatch(loadParts({ rundownId: payload.rundownId }))
+				if (getState().pieces.rundownId === payload.rundownId) {
+					await dispatch(loadPieces({ rundownId: payload.rundownId }))
+				}
+			}
 			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part copy failed')
 		}
 		const copiedPart = partResult as Part
@@ -118,6 +124,7 @@ export const removePart = createAppAsyncThunk(
 
 interface PartsState {
 	rundownId: string | null
+	loadRequestId: string | null
 	parts: Part[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -141,6 +148,7 @@ const partsSlice = createSlice({
 	name: 'parts',
 	initialState: {
 		rundownId: null,
+		loadRequestId: null,
 		parts: [],
 		status: 'idle',
 		error: null
@@ -159,6 +167,7 @@ const partsSlice = createSlice({
 		builder
 			.addCase(loadParts.pending, (state, action) => {
 				state.status = 'pending'
+				state.loadRequestId = action.meta.requestId
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.
 				state.rundownId = action.meta.arg.rundownId
@@ -168,14 +177,14 @@ const partsSlice = createSlice({
 			.addCase(loadParts.fulfilled, (state, action) => {
 				// A late settlement for a rundown the user has already left must not
 				// overwrite the rows of the one now loaded.
-				if (action.meta.arg.rundownId !== state.rundownId) return
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'succeeded'
 				state.rundownId = action.payload.rundownId
 				state.parts = action.payload.parts
 				state.error = null
 			})
 			.addCase(loadParts.rejected, (state, action) => {
-				if (action.meta.arg.rundownId !== state.rundownId) return
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.parts = []

@@ -27,7 +27,12 @@ import { v4 as uuid } from 'uuid'
 import { coreHandler } from '../coreHandler'
 import { getMutatedPiecesFromPart } from './pieces'
 import { mutations as rundownMutations } from './rundowns'
-import { mutations as segmentsMutations, sendSegmentDiffToCore, markSegmentStale } from './segments'
+import {
+	mutations as segmentsMutations,
+	sendSegmentDiffToCore,
+	markSegmentStale,
+	deferSegmentUntilPublished
+} from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
 import { Server, Socket } from 'socket.io'
@@ -578,7 +583,10 @@ export const mutations = {
 				throw deleteError
 			}
 
-			return mutations.readOne(addNewPart.result.id)
+			// Return the part captured at creation — the cutover already committed.
+			// Re-reading here could fail operationally and misreport a committed move
+			// as refused, inviting a retry that duplicates the story.
+			return { result: addNewPart.result }
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
@@ -1083,18 +1091,23 @@ async function handlePartMove(payload: MutationPartMove) {
 			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
 
 			if (result && sourceSegment && targetSegment) {
+				// The dependency is registered at cutover — before any send — so a
+				// write of the source can never publish a state omitting the moved
+				// story, not even one already queued when the move committed. It is
+				// released by the first successful publish of the destination. A
+				// floated destination never publishes — but it also never carries the
+				// story on air, so retiring the source needs no protection there.
+				const crossSegment = sourceSegment.id !== targetSegment.id
+				if (crossSegment && !targetSegment.float) {
+					deferSegmentUntilPublished(sourceSegment.id, targetSegment.id)
+				}
 				// Destination first: if the second send fails, Core keeps the story in
 				// both segments — a visible duplicate the operator can resolve — rather
-				// than silently absent from air. Each send is attempted regardless of
-				// the other's failure: a throw must never skip the source retirement,
-				// because the failure tracker only covers sends that were actually made.
-				// (Diffs carry full segment state, so a later successful send of either
-				// segment reconverges — often the flush heals the failure immediately.)
+				// than silently absent from air.
 				let sendError: unknown
 				let destinationPublished = false
 				try {
-					await sendSegmentDiffToCore(targetSegment, targetSegment)
-					destinationPublished = true
+					destinationPublished = await sendSegmentDiffToCore(targetSegment, targetSegment)
 				} catch (error) {
 					sendError = error
 				}
@@ -1105,12 +1118,13 @@ async function handlePartMove(payload: MutationPartMove) {
 						sendError = sendError ?? error
 					}
 				} else {
-					// The source retirement must never reach Core before the destination
-					// is published there — otherwise the story is absent from air rather
-					// than duplicated. Queue it instead: recovery replays in insertion
-					// order (destination first) and stops at the first failure, so the
-					// dependency survives retries.
+					// The destination did not go out — failed, or itself deferred behind
+					// an earlier move. Either way the source retirement must wait: the
+					// dependency registered above keeps it queued until the destination
+					// carries the story. A silent deferral still means Core is behind,
+					// so the operator gets the same warning as a plain failure.
 					markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
+					sendError = sendError ?? new Error('Destination segment publish deferred behind an earlier move')
 				}
 				if (sendError) throw sendError
 			} else throw new Error('Cannot find segments while cloning')
@@ -1223,7 +1237,10 @@ export async function sendPartUpdateToCore(partId: string) {
 }
 
 export async function getMutatedPartsFromSegment(segmentId: string): Promise<MutatedPart[]> {
-	const { result: parts } = await mutations.read({ segmentId })
+	// A failed read must never become an empty part list — full-state segment
+	// sends would publish the empty projection over a populated segment.
+	const { result: parts, error } = await mutations.read({ segmentId })
+	if (error) throw error
 
 	if (parts && Array.isArray(parts)) {
 		// Omit skip/float parts on full rundown sync — otherwise Sofie re-creates them
