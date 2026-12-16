@@ -7,7 +7,6 @@ import {
 	MutationPartUpdate,
 	MutatedPart,
 	Part,
-	Piece,
 	MutationPartMove,
 	MutationReorder,
 	MutationRundownDelete,
@@ -529,17 +528,35 @@ export const mutations = {
 				throw new Error('Could not create new part while cloning.')
 			}
 
-			// Snapshot the source pieces before cloning so the atomic cutover can
-			// verify nothing about the source changed during relocation.
-			const { result: sourcePiecesResult, error: sourcePiecesReadError } = await piecesMutations.read({
-				partId: sourcePart.id
-			})
-			if (sourcePiecesReadError) throw sourcePiecesReadError
-			const expectedSourcePieces = Array.isArray(sourcePiecesResult)
-				? sourcePiecesResult
-				: sourcePiecesResult
-					? [sourcePiecesResult]
-					: []
+			// Snapshot the raw stored documents before cloning so the atomic cutover
+			// can verify nothing about the source changed during relocation. Raw text
+			// avoids any serialization-representation mismatch at comparison time.
+			const snapshotRaw = () => {
+				const partRow = db.prepare('SELECT document FROM parts WHERE id = ?').get(sourcePart.id) as
+					| { document: string }
+					| undefined
+				if (!partRow) throw new Error('Source part not found for revision snapshot')
+				const pieceRows = db
+					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
+					.all(sourcePart.id) as { document: string }[]
+				return {
+					partDocument: partRow.document,
+					pieceDocuments: pieceRows.map((row) => row.document)
+				}
+			}
+			let revisionSnapshot: { partDocument: string; pieceDocuments: string[] }
+			try {
+				revisionSnapshot = snapshotRaw()
+			} catch (snapshotError) {
+				console.error(snapshotError)
+				try {
+					const { error: cleanupError } = await mutations.delete({ id: addNewPart.result.id })
+					if (cleanupError) console.error('Failed to clean up incomplete moved part', cleanupError)
+				} catch (cleanupError) {
+					console.error('Failed to clean up incomplete moved part', cleanupError)
+				}
+				throw snapshotError
+			}
 
 			const cloneResult = await piecesMutations.cloneFromPartToPart({
 				fromPartId: sourcePart.id,
@@ -573,8 +590,8 @@ export const mutations = {
 			// destination is rolled back and the editor reloads local truth.
 			const { error: deleteError, conflict } = await mutations.deleteIfRevisionUnchanged({
 				id: sourcePart.id,
-				expectedPart: sourcePart,
-				expectedPieces: expectedSourcePieces
+				expectedPartDocument: revisionSnapshot.partDocument,
+				expectedPieceDocuments: revisionSnapshot.pieceDocuments
 			})
 			if (conflict) {
 				await cleanupNewPart()
@@ -781,25 +798,24 @@ export const mutations = {
 	// and every piece, not just selected fields.
 	async deleteIfRevisionUnchanged(payload: {
 		id: string
-		expectedPart: Part
-		expectedPieces: Piece[]
+		expectedPartDocument: string
+		expectedPieceDocuments: string[]
 	}): Promise<{ error?: Error; conflict?: boolean }> {
 		try {
 			db.exec('BEGIN TRANSACTION')
 			try {
+				// Raw-text comparison: both sides are the stored document strings, so
+				// serialization order or formatting can never cause a false conflict.
 				const partRow = db.prepare('SELECT document FROM parts WHERE id = ?').get(payload.id) as
 					| { document: string }
 					| undefined
-				const partUnchanged =
-					partRow && JSON.stringify(JSON.parse(partRow.document)) === JSON.stringify(payload.expectedPart)
+				const partUnchanged = partRow && partRow.document === payload.expectedPartDocument
 
 				const pieceRows = db
 					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
 					.all(payload.id) as { document: string }[]
-				const currentPieces = pieceRows
-					.map((row) => JSON.stringify(JSON.parse(row.document)))
-					.sort()
-				const expectedPieces = payload.expectedPieces.map((piece) => JSON.stringify(piece)).sort()
+				const currentPieces = pieceRows.map((row) => row.document).sort()
+				const expectedPieces = [...payload.expectedPieceDocuments].sort()
 				const piecesUnchanged =
 					currentPieces.length === expectedPieces.length &&
 					currentPieces.every((document, index) => document === expectedPieces[index])
