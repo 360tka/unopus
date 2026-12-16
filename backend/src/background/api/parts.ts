@@ -513,15 +513,20 @@ export const mutations = {
 				toPartId: addNewPart.result.id
 			})
 
-			if (cloneResult.error) {
-				console.error(cloneResult.error)
-				// Never delete the source when its pieces did not survive — the move failed.
-				// Best-effort cleanup of the piece-less (or partially filled) new part.
+			// Never delete the source when the move could not complete — best-effort
+			// cleanup of the piece-less (or partially filled) new part instead.
+			const cleanupNewPart = async () => {
 				try {
-					await mutations.delete({ id: addNewPart.result.id })
+					const { error: cleanupError } = await mutations.delete({ id: addNewPart.result!.id })
+					if (cleanupError) console.error('Failed to clean up incomplete moved part', cleanupError)
 				} catch (cleanupError) {
 					console.error('Failed to clean up incomplete moved part', cleanupError)
 				}
+			}
+
+			if (cloneResult.error) {
+				console.error(cloneResult.error)
+				await cleanupNewPart()
 				throw new Error('Copying the pieces into the moved part failed')
 			}
 
@@ -529,6 +534,7 @@ export const mutations = {
 				await syncStoryDurationsForPart(addNewPart.result.id, {})
 			} catch (error) {
 				console.error('Failed to sync story durations for moved part', addNewPart.result.id, error)
+				await cleanupNewPart()
 				throw error instanceof Error ? error : new Error(String(error))
 			}
 
