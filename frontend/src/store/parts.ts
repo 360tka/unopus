@@ -71,15 +71,17 @@ export const movePart = createAppAsyncThunk(
 	'parts/movePart',
 	async (payload: MutationPartMove, { dispatch }) => {
 		const partResult = (await ipcAPI.movePart(payload)) as Part | { error?: string } | undefined
+
+		//update parts and pieces — even on failure: a move can be committed locally
+		//yet reported as failed (e.g. Core delivery), so the sidebar must reflect SQLite
+		await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
+		await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
+
 		// The socket sends `{ error }` when the move was refused or rolled back — only a
 		// committed destination part may drive navigation.
 		if (!partResult || typeof (partResult as Part).id !== 'string') {
 			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part move failed')
 		}
-
-		//update parts and pieces
-		await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
-		await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
 
 		return partResult as Part
 	}

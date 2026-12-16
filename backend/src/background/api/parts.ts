@@ -464,7 +464,8 @@ export const mutations = {
 	async move(
 		sourcePart: Part,
 		targetPart: Part,
-		targetIndex: number
+		targetIndex: number,
+		options?: PartMutationOptions
 	): Promise<{ result?: Part; error?: Error }> {
 		try {
 			const { result: targetPartsResult } = await mutations.read({
@@ -531,7 +532,9 @@ export const mutations = {
 			}
 
 			try {
-				await syncStoryDurationsForPart(addNewPart.result.id, {})
+				await syncStoryDurationsForPart(addNewPart.result.id, {
+					editorScriptCps: options?.editorScriptCps
+				})
 			} catch (error) {
 				console.error('Failed to sync story durations for moved part', addNewPart.result.id, error)
 				await cleanupNewPart()
@@ -780,7 +783,8 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Move:
 				{
-					const { result, error } = await handlePartMove(payload)
+					const editor = (socket as AuthenticatedSocket).data.user
+					const { result, error } = await handlePartMove(payload, editor)
 					// Errors must reach the editor in a distinguishable shape — a raw Error
 					// JSON-serializes to `{}`, which the editor cannot tell apart from a Part.
 					callback(
@@ -928,7 +932,7 @@ async function handlePartUpdate(
 		return { result: syncedPart ?? result, error: returnedError }
 	}
 }
-async function handlePartMove(payload: MutationPartMove) {
+async function handlePartMove(payload: MutationPartMove, editor?: SessionUser) {
 	// TODO: Maybe this should be handled inside Sofie?
 	let returnedError: unknown | Error | undefined
 	let returnedResult: Part | undefined
@@ -941,8 +945,15 @@ async function handlePartMove(payload: MutationPartMove) {
 		if (targetError) throw targetError
 
 		if (document && target) {
-			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex)
+			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex, {
+				editorScriptCps: editor?.scriptCps
+			})
 			if (error) throw error
+
+			// The move is committed in SQLite at this point — keep the result even if a
+			// Core segment update below fails, so the editor navigates to the real
+			// destination instead of treating the relocated part as refused.
+			returnedResult = result
 
 			const { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
 			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
@@ -951,7 +962,6 @@ async function handlePartMove(payload: MutationPartMove) {
 				await sendSegmentDiffToCore(sourceSegment, sourceSegment)
 				await sendSegmentDiffToCore(targetSegment, targetSegment)
 			} else throw new Error('Cannot find segments while cloning')
-			returnedResult = result
 		}
 	} catch (e) {
 		console.error(e)
