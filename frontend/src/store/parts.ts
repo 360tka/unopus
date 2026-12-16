@@ -64,7 +64,10 @@ export const copyPart = createAppAsyncThunk(
 		// Same contract as move: the socket sends `{ error }` when the copy was
 		// refused or rolled back — never insert that into the store as a part.
 		if (!partResult || typeof (partResult as Part).id !== 'string') {
+			// Pieces may have been cloned before a later copy step failed — reload
+			// both so the store reflects SQLite truth either way.
 			await dispatch(loadParts({ rundownId: payload.rundownId }))
+			await dispatch(loadPieces({ rundownId: payload.rundownId }))
 			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part copy failed')
 		}
 		const copiedPart = partResult as Part

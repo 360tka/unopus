@@ -483,7 +483,8 @@ export const mutations = {
 	async move(
 		sourcePart: Part,
 		targetPart: Part,
-		targetIndex: number
+		targetIndex: number,
+		sourceRevision: { partDocument: string; pieceDocuments: string[] }
 	): Promise<{ result?: Part; error?: Error }> {
 		try {
 			const { result: targetPartsResult } = await mutations.read({
@@ -528,36 +529,6 @@ export const mutations = {
 				throw new Error('Could not create new part while cloning.')
 			}
 
-			// Snapshot the raw stored documents before cloning so the atomic cutover
-			// can verify nothing about the source changed during relocation. Raw text
-			// avoids any serialization-representation mismatch at comparison time.
-			const snapshotRaw = () => {
-				const partRow = db.prepare('SELECT document FROM parts WHERE id = ?').get(sourcePart.id) as
-					| { document: string }
-					| undefined
-				if (!partRow) throw new Error('Source part not found for revision snapshot')
-				const pieceRows = db
-					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
-					.all(sourcePart.id) as { document: string }[]
-				return {
-					partDocument: partRow.document,
-					pieceDocuments: pieceRows.map((row) => row.document)
-				}
-			}
-			let revisionSnapshot: { partDocument: string; pieceDocuments: string[] }
-			try {
-				revisionSnapshot = snapshotRaw()
-			} catch (snapshotError) {
-				console.error(snapshotError)
-				try {
-					const { error: cleanupError } = await mutations.delete({ id: addNewPart.result.id })
-					if (cleanupError) console.error('Failed to clean up incomplete moved part', cleanupError)
-				} catch (cleanupError) {
-					console.error('Failed to clean up incomplete moved part', cleanupError)
-				}
-				throw snapshotError
-			}
-
 			const cloneResult = await piecesMutations.cloneFromPartToPart({
 				fromPartId: sourcePart.id,
 				toPartId: addNewPart.result.id
@@ -590,8 +561,8 @@ export const mutations = {
 			// destination is rolled back and the editor reloads local truth.
 			const { error: deleteError, conflict } = await mutations.deleteIfRevisionUnchanged({
 				id: sourcePart.id,
-				expectedPartDocument: revisionSnapshot.partDocument,
-				expectedPieceDocuments: revisionSnapshot.pieceDocuments
+				expectedPartDocument: sourceRevision.partDocument,
+				expectedPieceDocuments: sourceRevision.pieceDocuments
 			})
 			if (conflict) {
 				await cleanupNewPart()
@@ -811,11 +782,13 @@ export const mutations = {
 					| undefined
 				const partUnchanged = partRow && partRow.document === payload.expectedPartDocument
 
+				// Both lists are captured with the same ORDER BY id query — already in
+				// a deterministic id order, so element-wise comparison needs no sort.
 				const pieceRows = db
 					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
 					.all(payload.id) as { document: string }[]
-				const currentPieces = pieceRows.map((row) => row.document).sort()
-				const expectedPieces = [...payload.expectedPieceDocuments].sort()
+				const currentPieces = pieceRows.map((row) => row.document)
+				const expectedPieces = payload.expectedPieceDocuments
 				const piecesUnchanged =
 					currentPieces.length === expectedPieces.length &&
 					currentPieces.every((document, index) => document === expectedPieces[index])
@@ -1062,15 +1035,41 @@ async function handlePartMove(payload: MutationPartMove) {
 
 	try {
 		const { sourcePart, targetPart, targetIndex } = payload
-		const { result: document, error: sourceError } = await mutations.readOne(sourcePart.id)
-		if (sourceError) throw sourceError
+		// Read the source atomically — node:sqlite is synchronous, so this one
+		// await-free block cannot interleave with another writer. The parsed
+		// document the destination is built from and the raw revision the cutover
+		// validates against are therefore the same saved version; any save after
+		// this instant conflicts at cutover and the move is refused.
+		const sourceRevision = (() => {
+			const row = db.prepare('SELECT * FROM parts WHERE id = ? LIMIT 1').get(sourcePart.id) as DBPart | undefined
+			if (!row) return undefined
+			const pieceRows = db
+				.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
+				.all(sourcePart.id) as { document: string }[]
+			return {
+				document: {
+					...JSON.parse(row.document),
+					id: row.id,
+					playlistId: row.playlistId,
+					rundownId: row.rundownId,
+					segmentId: row.segmentId
+				} as Part,
+				partDocument: row.document,
+				pieceDocuments: pieceRows.map((pieceRow) => pieceRow.document)
+			}
+		})()
+		if (!sourceRevision) throw new Error(`Part with id ${sourcePart.id} not found`)
+		const document = sourceRevision.document
 		const { result: target, error: targetError } = await mutations.readOne(targetPart.id)
 		if (targetError) throw targetError
 
 		if (document && target) {
 			// Relocate from the authoritative saved rows — the client drag payload is a
 			// snapshot that can be stale (another editor may have saved timing since).
-			const { result, error } = await mutations.move(document, target, targetIndex)
+			const { result, error } = await mutations.move(document, target, targetIndex, {
+				partDocument: sourceRevision.partDocument,
+				pieceDocuments: sourceRevision.pieceDocuments
+			})
 			if (error) throw error
 
 			// The move is committed in SQLite at this point — keep the result even if a
