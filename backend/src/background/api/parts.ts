@@ -464,8 +464,7 @@ export const mutations = {
 	async move(
 		sourcePart: Part,
 		targetPart: Part,
-		targetIndex: number,
-		options?: PartMutationOptions
+		targetIndex: number
 	): Promise<{ result?: Part; error?: Error }> {
 		try {
 			const { result: targetPartsResult } = await mutations.read({
@@ -531,16 +530,10 @@ export const mutations = {
 				throw new Error('Copying the pieces into the moved part failed')
 			}
 
-			try {
-				await syncStoryDurationsForPart(addNewPart.result.id, {
-					editorScriptCps: options?.editorScriptCps
-				})
-			} catch (error) {
-				console.error('Failed to sync story durations for moved part', addNewPart.result.id, error)
-				await cleanupNewPart()
-				throw error instanceof Error ? error : new Error(String(error))
-			}
-
+			// No duration resync here: move is a pure relocation. The cloned pieces
+			// carry the exact timing the saving editor left behind — recalculating
+			// at the moving editor's reading rate could overwrite it, and the edit
+			// path already maintains the script-timing invariant on every edit.
 			await mutations.delete({ id: sourcePart.id })
 
 			return mutations.readOne(addNewPart.result.id)
@@ -783,8 +776,7 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Move:
 				{
-					const editor = (socket as AuthenticatedSocket).data.user
-					const { result, error } = await handlePartMove(payload, editor)
+					const { result, error } = await handlePartMove(payload)
 					// Errors must reach the editor in a distinguishable shape — a raw Error
 					// JSON-serializes to `{}`, which the editor cannot tell apart from a Part.
 					callback(
@@ -932,7 +924,7 @@ async function handlePartUpdate(
 		return { result: syncedPart ?? result, error: returnedError }
 	}
 }
-async function handlePartMove(payload: MutationPartMove, editor?: SessionUser) {
+async function handlePartMove(payload: MutationPartMove) {
 	// TODO: Maybe this should be handled inside Sofie?
 	let returnedError: unknown | Error | undefined
 	let returnedResult: Part | undefined
@@ -945,9 +937,7 @@ async function handlePartMove(payload: MutationPartMove, editor?: SessionUser) {
 		if (targetError) throw targetError
 
 		if (document && target) {
-			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex, {
-				editorScriptCps: editor?.scriptCps
-			})
+			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex)
 			if (error) throw error
 
 			// The move is committed in SQLite at this point — keep the result even if a
