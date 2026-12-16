@@ -541,7 +541,14 @@ export const mutations = {
 			// carry the exact timing the saving editor left behind — recalculating
 			// at the moving editor's reading rate could overwrite it, and the edit
 			// path already maintains the script-timing invariant on every edit.
-			await mutations.delete({ id: sourcePart.id })
+			const { error: deleteError } = await mutations.delete({ id: sourcePart.id })
+			if (deleteError) {
+				// The source survived — roll back the destination copy so exactly one
+				// copy of the story remains, and report the move as refused.
+				console.error(deleteError)
+				await cleanupNewPart()
+				throw deleteError
+			}
 
 			return mutations.readOne(addNewPart.result.id)
 		} catch (e) {
@@ -944,7 +951,9 @@ async function handlePartMove(payload: MutationPartMove) {
 		if (targetError) throw targetError
 
 		if (document && target) {
-			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex)
+			// Relocate from the authoritative saved rows — the client drag payload is a
+			// snapshot that can be stale (another editor may have saved timing since).
+			const { result, error } = await mutations.move(document, target, targetIndex)
 			if (error) throw error
 
 			// The move is committed in SQLite at this point — keep the result even if a
@@ -956,8 +965,12 @@ async function handlePartMove(payload: MutationPartMove) {
 			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
 
 			if (result && sourceSegment && targetSegment) {
-				await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+				// Destination first: if the second send fails, Core keeps the story in
+				// both segments — a visible duplicate the operator can resolve — rather
+				// than silently absent from air. (Diffs carry full segment state, so a
+				// later successful send of either segment reconverges.)
 				await sendSegmentDiffToCore(targetSegment, targetSegment)
+				await sendSegmentDiffToCore(sourceSegment, sourceSegment)
 			} else throw new Error('Cannot find segments while cloning')
 		}
 	} catch (e) {

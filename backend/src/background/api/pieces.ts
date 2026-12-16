@@ -493,7 +493,12 @@ export const mutations = {
 				throw new Error('Either the source or target Part was not found')
 			}
 
-			const { result: sourcePiecesResult } = await mutations.read({ partId: fromPartId })
+			// A failed read must never look like an empty story — callers gate
+			// destructive actions (source deletion in move) on this result.
+			const { result: sourcePiecesResult, error: sourcePiecesError } = await mutations.read({
+				partId: fromPartId
+			})
+			if (sourcePiecesError) throw sourcePiecesError
 			const sourcePieces = Array.isArray(sourcePiecesResult)
 				? sourcePiecesResult
 				: sourcePiecesResult
