@@ -781,7 +781,13 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 			case IpcOperationType.Move:
 				{
 					const { result, error } = await handlePartMove(payload)
-					callback(result || error)
+					// Errors must reach the editor in a distinguishable shape — a raw Error
+					// JSON-serializes to `{}`, which the editor cannot tell apart from a Part.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part move failed'),
+						}
+					)
 				}
 				break
 			case IpcOperationType.Read:
