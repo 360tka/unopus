@@ -7,6 +7,7 @@ import {
 	MutationPartUpdate,
 	MutatedPart,
 	Part,
+	Piece,
 	MutationPartMove,
 	MutationReorder,
 	MutationRundownDelete,
@@ -528,6 +529,18 @@ export const mutations = {
 				throw new Error('Could not create new part while cloning.')
 			}
 
+			// Snapshot the source pieces before cloning so the atomic cutover can
+			// verify nothing about the source changed during relocation.
+			const { result: sourcePiecesResult, error: sourcePiecesReadError } = await piecesMutations.read({
+				partId: sourcePart.id
+			})
+			if (sourcePiecesReadError) throw sourcePiecesReadError
+			const expectedSourcePieces = Array.isArray(sourcePiecesResult)
+				? sourcePiecesResult
+				: sourcePiecesResult
+					? [sourcePiecesResult]
+					: []
+
 			const cloneResult = await piecesMutations.cloneFromPartToPart({
 				fromPartId: sourcePart.id,
 				toPartId: addNewPart.result.id
@@ -554,21 +567,19 @@ export const mutations = {
 			// carry the exact timing the saving editor left behind — recalculating
 			// at the moving editor's reading rate could overwrite it, and the edit
 			// path already maintains the script-timing invariant on every edit.
-			// Validate the source has not changed since it was read — a concurrent save
-			// during relocation would otherwise mix old parent timing with newer pieces.
-			// Refusing is safe: the destination is rolled back and the editor reloads.
-			const { result: sourceBeforeDelete } = await mutations.readOne(sourcePart.id)
-			const timingUnchanged =
-				sourceBeforeDelete &&
-				sourceBeforeDelete.script === sourcePart.script &&
-				sourceBeforeDelete.duration === sourcePart.duration &&
-				sourceBeforeDelete.durationMode === sourcePart.durationMode
-			if (!timingUnchanged) {
+			// Atomic cutover: validate the complete saved revision (part and pieces)
+			// and delete the source in one uninterruptible step. A concurrent save at
+			// any point during relocation conflicts — refusing is safe because the
+			// destination is rolled back and the editor reloads local truth.
+			const { error: deleteError, conflict } = await mutations.deleteIfRevisionUnchanged({
+				id: sourcePart.id,
+				expectedPart: sourcePart,
+				expectedPieces: expectedSourcePieces
+			})
+			if (conflict) {
 				await cleanupNewPart()
 				throw new Error('The source part was edited while moving — please retry')
 			}
-
-			const { error: deleteError } = await mutations.delete({ id: sourcePart.id })
 			if (deleteError) {
 				// The source survived — roll back the destination copy so exactly one
 				// copy of the story remains, and report the move as refused.
@@ -758,6 +769,58 @@ export const mutations = {
 			if (updatedPartserror) throw updatedPartserror
 
 			return { result: updatedParts }
+		} catch (e) {
+			console.error(e)
+			return { error: e as Error }
+		}
+	},
+	// Validate the source revision (part + pieces) and delete it atomically.
+	// node:sqlite is synchronous, so a single await-free function cannot
+	// interleave with another writer — the revision check and the delete are
+	// effectively one atomic step. Full-document comparison covers name, timing,
+	// and every piece, not just selected fields.
+	async deleteIfRevisionUnchanged(payload: {
+		id: string
+		expectedPart: Part
+		expectedPieces: Piece[]
+	}): Promise<{ error?: Error; conflict?: boolean }> {
+		try {
+			db.exec('BEGIN TRANSACTION')
+			try {
+				const partRow = db.prepare('SELECT document FROM parts WHERE id = ?').get(payload.id) as
+					| { document: string }
+					| undefined
+				const partUnchanged =
+					partRow && JSON.stringify(JSON.parse(partRow.document)) === JSON.stringify(payload.expectedPart)
+
+				const pieceRows = db
+					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
+					.all(payload.id) as { document: string }[]
+				const currentPieces = pieceRows
+					.map((row) => JSON.stringify(JSON.parse(row.document)))
+					.sort()
+				const expectedPieces = payload.expectedPieces.map((piece) => JSON.stringify(piece)).sort()
+				const piecesUnchanged =
+					currentPieces.length === expectedPieces.length &&
+					currentPieces.every((document, index) => document === expectedPieces[index])
+
+				if (!partUnchanged || !piecesUnchanged) {
+					db.exec('ROLLBACK')
+					return { conflict: true }
+				}
+
+				db.prepare('DELETE FROM pieces WHERE partId = ?').run(payload.id)
+				db.prepare('DELETE FROM parts WHERE id = ?').run(payload.id)
+				db.exec('COMMIT')
+				return {}
+			} catch (transactionError) {
+				try {
+					db.exec('ROLLBACK')
+				} catch {
+					// ignore rollback errors when no transaction is open
+				}
+				throw transactionError
+			}
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
