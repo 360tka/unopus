@@ -49,7 +49,11 @@ function partExcludedFromSofie(part: Part): boolean {
 	return Boolean(part.float || part.skip)
 }
 
-type PartMutationOptions = { editorScriptCps?: number | null }
+type PartMutationOptions = {
+	editorScriptCps?: number | null
+	/** Relocation only: the part document arrives with its saved timing — never recalculate it. */
+	skipDurationSync?: boolean
+}
 
 async function mutatePart(part: Part): Promise<MutatedPart> {
 	const { result: partTypeManifests } = await typeManifestMutations.read({
@@ -305,13 +309,15 @@ export const mutations = {
 				}
 			}
 
-			try {
-				await syncStoryDurationsForPart(part.id, {
-					editorScriptCps: options?.editorScriptCps
-				})
-			} catch (error) {
-				console.error('Failed to sync story durations for new part', part.id, error)
-				return { error: error instanceof Error ? error : new Error(String(error)) }
+			if (!options?.skipDurationSync) {
+				try {
+					await syncStoryDurationsForPart(part.id, {
+						editorScriptCps: options?.editorScriptCps
+					})
+				} catch (error) {
+					console.error('Failed to sync story durations for new part', part.id, error)
+					return { error: error instanceof Error ? error : new Error(String(error)) }
+				}
 			}
 
 			const { result: syncedPart } = await this.readOne(part.id)
@@ -502,7 +508,8 @@ export const mutations = {
 				id: uuid(),
 				payload: {},
 				presetPieces: []
-			})
+			},
+			{ skipDurationSync: true })
 
 			if (!addNewPart.result) {
 				throw new Error('Could not create new part while cloning.')
