@@ -127,6 +127,9 @@ export const loadParts = createAppAsyncThunk(
 	'parts/loadParts',
 	async (payload: LoadPartsPayload) => {
 		const parts = await ipcAPI.getParts(payload.rundownId)
+		// Socket error responses serialize as plain objects — never let one into
+		// the store as if it were the part list.
+		if (!Array.isArray(parts)) throw new Error('Loading parts failed')
 		return {
 			rundownId: payload.rundownId,
 			parts

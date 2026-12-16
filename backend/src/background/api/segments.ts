@@ -64,24 +64,76 @@ function deleteFailedPresetSegment(segmentId: string): void {
 	}
 }
 
+// Segments whose last Core send failed, per rundown. In-memory best-effort
+// convergence: any later successful send in the same rundown flushes the rest —
+// full-state diffs make each resend self-healing. Not durable across restarts;
+// re-ingest remains the manual fallback.
+const staleCoreSegments = new Map<string, Set<string>>()
+
+function markSegmentStale(rundownId: string, segmentId: string): void {
+	let set = staleCoreSegments.get(rundownId)
+	if (!set) {
+		set = new Set()
+		staleCoreSegments.set(rundownId, set)
+	}
+	set.add(segmentId)
+}
+
+async function flushStaleSegments(rundownId: string, exceptSegmentId: string): Promise<void> {
+	const stale = staleCoreSegments.get(rundownId)
+	if (!stale) return
+	for (const segmentId of [...stale]) {
+		if (segmentId === exceptSegmentId) continue
+		try {
+			// Converge Core to current SQLite truth whatever the history was: a
+			// missing or floated segment means Core should not carry it at all,
+			// otherwise the full current state is upserted.
+			const { result: current } = await mutations.readOne(segmentId)
+			if (!current || current.float) {
+				await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
+			} else {
+				await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, await mutateSegment(current))
+			}
+			stale.delete(segmentId)
+		} catch (error) {
+			console.error('Failed to resync stale segment', segmentId, error)
+		}
+	}
+	if (!stale.size) staleCoreSegments.delete(rundownId)
+}
+
 export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Segment) {
 	const rd = await rundownMutations.read({ id: newSegment.rundownId })
 	if (rd.result && !Array.isArray(rd.result) && rd.result.sync === false) {
 		return
 	}
 
-	if (oldSegment.float && !newSegment.float) {
-		await coreHandler.core.coreMethods.dataSegmentCreate(
-			newSegment.rundownId,
-			await mutateSegment(newSegment)
-		)
-	} else if (!oldSegment.float && newSegment.float) {
-		await coreHandler.core.coreMethods.dataSegmentDelete(newSegment.rundownId, newSegment.id)
-	} else if (!oldSegment.float && !newSegment.float) {
-		await coreHandler.core.coreMethods.dataSegmentUpdate(
-			newSegment.rundownId,
-			await mutateSegment(newSegment)
-		)
+	try {
+		if (oldSegment.float && !newSegment.float) {
+			await coreHandler.core.coreMethods.dataSegmentCreate(
+				newSegment.rundownId,
+				await mutateSegment(newSegment)
+			)
+		} else if (!oldSegment.float && newSegment.float) {
+			await coreHandler.core.coreMethods.dataSegmentDelete(newSegment.rundownId, newSegment.id)
+		} else if (!oldSegment.float && !newSegment.float) {
+			await coreHandler.core.coreMethods.dataSegmentUpdate(
+				newSegment.rundownId,
+				await mutateSegment(newSegment)
+			)
+		}
+	} catch (error) {
+		markSegmentStale(newSegment.rundownId, newSegment.id)
+		throw error
+	}
+
+	// This send converged one segment — use the working connection to heal any
+	// others still diverged in this rundown (e.g. a story moved on after an
+	// earlier move could not retire its original segment).
+	const stale = staleCoreSegments.get(newSegment.rundownId)
+	if (stale) {
+		stale.delete(newSegment.id)
+		await flushStaleSegments(newSegment.rundownId, newSegment.id)
 	}
 }
 
