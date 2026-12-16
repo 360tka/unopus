@@ -60,11 +60,18 @@ export const addNewPart = createAppAsyncThunk(
 export const copyPart = createAppAsyncThunk(
 	'pieces/copyPart',
 	async (payload: MutationPartCopy, { dispatch }) => {
-		const partResult = await ipcAPI.copyPart(payload)
-		dispatch(pushPart(partResult))
+		const partResult = (await ipcAPI.copyPart(payload)) as Part | { error?: string } | undefined
+		// Same contract as move: the socket sends `{ error }` when the copy was
+		// refused or rolled back — never insert that into the store as a part.
+		if (!partResult || typeof (partResult as Part).id !== 'string') {
+			await dispatch(loadParts({ rundownId: payload.rundownId }))
+			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part copy failed')
+		}
+		const copiedPart = partResult as Part
+		dispatch(pushPart(copiedPart))
 		await dispatch(loadPieces({ rundownId: payload.rundownId }))
 
-		return partResult
+		return copiedPart
 	}
 )
 export const movePart = createAppAsyncThunk(

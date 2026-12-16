@@ -392,7 +392,20 @@ export const mutations = {
 					})
 
 					if (copiedPieces.error) {
-						throw new Error('Copying the pieces into the part failed')
+						// The destination is already committed — remove it rather than
+						// leave a piece-less copy behind; retrying then starts clean.
+						// The original error always wins, but a failed cleanup must be visible.
+						const originalError = copiedPieces.error
+						console.error(originalError)
+						try {
+							const { error: cleanupError } = await mutations.delete({ id: newPart.id })
+							if (cleanupError) {
+								console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
+							}
+						} catch (cleanupError) {
+							console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
+						}
+						throw originalError
 					}
 
 					try {
@@ -541,6 +554,20 @@ export const mutations = {
 			// carry the exact timing the saving editor left behind — recalculating
 			// at the moving editor's reading rate could overwrite it, and the edit
 			// path already maintains the script-timing invariant on every edit.
+			// Validate the source has not changed since it was read — a concurrent save
+			// during relocation would otherwise mix old parent timing with newer pieces.
+			// Refusing is safe: the destination is rolled back and the editor reloads.
+			const { result: sourceBeforeDelete } = await mutations.readOne(sourcePart.id)
+			const timingUnchanged =
+				sourceBeforeDelete &&
+				sourceBeforeDelete.script === sourcePart.script &&
+				sourceBeforeDelete.duration === sourcePart.duration &&
+				sourceBeforeDelete.durationMode === sourcePart.durationMode
+			if (!timingUnchanged) {
+				await cleanupNewPart()
+				throw new Error('The source part was edited while moving — please retry')
+			}
+
 			const { error: deleteError } = await mutations.delete({ id: sourcePart.id })
 			if (deleteError) {
 				// The source survived — roll back the destination copy so exactly one
@@ -748,6 +775,11 @@ export const mutations = {
 			return {}
 		} catch (e) {
 			console.error(e)
+			try {
+				db.exec('ROLLBACK')
+			} catch {
+				// ignore rollback errors when no transaction is open
+			}
 			return { error: e as Error }
 		}
 	}
@@ -785,7 +817,13 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 						action: 'update',
 						pieces: result?.pieces
 					})
-					callback(result?.part || error)
+					// Same contract as move: a raw Error JSON-serializes to `{}`, which the
+					// editor cannot tell apart from a copied Part.
+					callback(
+						result?.part ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part copy failed'),
+						}
+					)
 				}
 				break
 			case IpcOperationType.Move:
