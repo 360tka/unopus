@@ -27,7 +27,7 @@ import { v4 as uuid } from 'uuid'
 import { coreHandler } from '../coreHandler'
 import { getMutatedPiecesFromPart } from './pieces'
 import { mutations as rundownMutations } from './rundowns'
-import { mutations as segmentsMutations, sendSegmentDiffToCore } from './segments'
+import { mutations as segmentsMutations, sendSegmentDiffToCore, markSegmentStale } from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
 import { Server, Socket } from 'socket.io'
@@ -520,7 +520,9 @@ export const mutations = {
 				duration: sourcePart.duration,
 				durationMode: sourcePart.durationMode,
 				id: uuid(),
-				payload: {},
+				// Preserve saved custom payload fields — create still normalizes the
+				// ingest type on top, and an empty source payload behaves as before.
+				payload: { ...(sourcePart.payload ?? {}) },
 				presetPieces: []
 			},
 			{ skipDurationSync: true })
@@ -1083,10 +1085,34 @@ async function handlePartMove(payload: MutationPartMove) {
 			if (result && sourceSegment && targetSegment) {
 				// Destination first: if the second send fails, Core keeps the story in
 				// both segments — a visible duplicate the operator can resolve — rather
-				// than silently absent from air. (Diffs carry full segment state, so a
-				// later successful send of either segment reconverges.)
-				await sendSegmentDiffToCore(targetSegment, targetSegment)
-				await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+				// than silently absent from air. Each send is attempted regardless of
+				// the other's failure: a throw must never skip the source retirement,
+				// because the failure tracker only covers sends that were actually made.
+				// (Diffs carry full segment state, so a later successful send of either
+				// segment reconverges — often the flush heals the failure immediately.)
+				let sendError: unknown
+				let destinationPublished = false
+				try {
+					await sendSegmentDiffToCore(targetSegment, targetSegment)
+					destinationPublished = true
+				} catch (error) {
+					sendError = error
+				}
+				if (destinationPublished) {
+					try {
+						await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+					} catch (error) {
+						sendError = sendError ?? error
+					}
+				} else {
+					// The source retirement must never reach Core before the destination
+					// is published there — otherwise the story is absent from air rather
+					// than duplicated. Queue it instead: recovery replays in insertion
+					// order (destination first) and stops at the first failure, so the
+					// dependency survives retries.
+					markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
+				}
+				if (sendError) throw sendError
 			} else throw new Error('Cannot find segments while cloning')
 		}
 	} catch (e) {

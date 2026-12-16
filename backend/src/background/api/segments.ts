@@ -64,42 +64,111 @@ function deleteFailedPresetSegment(segmentId: string): void {
 	}
 }
 
-// Segments whose last Core send failed, per rundown. In-memory best-effort
-// convergence: any later successful send in the same rundown flushes the rest —
-// full-state diffs make each resend self-healing. Not durable across restarts;
-// re-ingest remains the manual fallback.
-const staleCoreSegments = new Map<string, Set<string>>()
+// Segments whose last Core send failed, per rundown, revisioned so a success
+// can never clear a NEWER failure's marker. In-memory best-effort convergence:
+// any later successful send in the same rundown flushes the rest — full-state
+// diffs make each resend self-healing. Not durable across restarts; re-ingest
+// remains the manual fallback.
+const staleCoreSegments = new Map<string, Map<string, number>>()
+let staleSegmentRevisionCounter = 0
 
-function markSegmentStale(rundownId: string, segmentId: string): void {
-	let set = staleCoreSegments.get(rundownId)
-	if (!set) {
-		set = new Set()
-		staleCoreSegments.set(rundownId, set)
+export function markSegmentStale(rundownId: string, segmentId: string): void {
+	let entries = staleCoreSegments.get(rundownId)
+	if (!entries) {
+		entries = new Map()
+		staleCoreSegments.set(rundownId, entries)
 	}
-	set.add(segmentId)
+	entries.set(segmentId, ++staleSegmentRevisionCounter)
+}
+
+type SegmentProbe =
+	| { state: 'missing' }
+	| { state: 'error' }
+	| { state: 'ok'; segment: Segment; documentText: string }
+
+// Distinguish a segment SQLite confirms missing from an operational read/parse
+// failure — only confirmed absence may ever become a Core delete.
+function probeSegmentRaw(segmentId: string): SegmentProbe {
+	try {
+		const row = db.prepare('SELECT * FROM segments WHERE id = ? LIMIT 1').get(segmentId) as
+			| (DBSegment & { document: string })
+			| undefined
+		if (!row) return { state: 'missing' }
+		return {
+			state: 'ok',
+			segment: {
+				...JSON.parse(row.document),
+				id: row.id,
+				rundownId: row.rundownId,
+				playlistId: row.playlistId
+			},
+			documentText: row.document
+		}
+	} catch (error) {
+		console.error('Failed to read segment for Core resync', segmentId, error)
+		return { state: 'error' }
+	}
 }
 
 async function flushStaleSegments(rundownId: string, exceptSegmentId: string): Promise<void> {
-	const stale = staleCoreSegments.get(rundownId)
-	if (!stale) return
-	for (const segmentId of [...stale]) {
+	const entries = staleCoreSegments.get(rundownId)
+	if (!entries) return
+	for (const [segmentId, revision] of [...entries]) {
 		if (segmentId === exceptSegmentId) continue
+		// Delete-before-attempt, revision-checked: a failure re-marked while this
+		// replay is in flight bumps the revision, survives, and triggers a later pass.
+		if (entries.get(segmentId) !== revision) continue
+		entries.delete(segmentId)
 		try {
-			// Converge Core to current SQLite truth whatever the history was: a
-			// missing or floated segment means Core should not carry it at all,
-			// otherwise the full current state is upserted.
-			const { result: current } = await mutations.readOne(segmentId)
-			if (!current || current.float) {
-				await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
-			} else {
-				await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, await mutateSegment(current))
+			const probe = probeSegmentRaw(segmentId)
+			if (probe.state === 'error') {
+				// Operational read failure — nothing is proven; keep retrying.
+				markSegmentStale(rundownId, segmentId)
+				continue
 			}
-			stale.delete(segmentId)
+			if (probe.state === 'ok' && probe.segment.rundownId === rundownId && !probe.segment.float) {
+				const mutated = await mutateSegment(probe.segment)
+				try {
+					await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, mutated)
+				} catch (updateError) {
+					// Core rejects updates for segments it never received (e.g. the
+					// original unfloat-create failed) — publish it as a create instead.
+					await coreHandler.core.coreMethods.dataSegmentCreate(rundownId, mutated).catch(() => {
+						throw updateError
+					})
+				}
+			} else {
+				// Confirmed missing, floated, or re-homed under another rundown — Core
+				// should not carry it here. Never send its content across rundowns.
+				await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
+			}
+			// The replay carried the state read above; if SQLite moved on while it was
+			// in flight, the convergence it achieved is already outdated — re-mark so a
+			// later pass publishes the newer truth.
+			if (probe.state === 'ok') {
+				const after = probeSegmentRaw(segmentId)
+				if (after.state === 'error') {
+					markSegmentStale(rundownId, segmentId)
+				} else if (
+					(after.state === 'missing' && probe.state === 'ok') ||
+					(after.state === 'ok' && after.documentText !== probe.documentText)
+				) {
+					markSegmentStale(rundownId, segmentId)
+				}
+			}
 		} catch (error) {
 			console.error('Failed to resync stale segment', segmentId, error)
+			markSegmentStale(rundownId, segmentId)
+			// Stop at the first failure: retries run in insertion order and a later
+			// entry can depend on an earlier one (a move's source retirement must not
+			// reach Core before its destination is published). Remaining entries are
+			// retried on the next successful send.
+			break
 		}
 	}
-	if (!stale.size) staleCoreSegments.delete(rundownId)
+	// Delete only if this exact map is still registered — a later failure may have
+	// installed a fresh one while the flush was in flight.
+	if (!entries.size && staleCoreSegments.get(rundownId) === entries) staleCoreSegments.delete(rundownId)
 }
 
 export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Segment) {
@@ -108,31 +177,45 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		return
 	}
 
+	// Capture the retry revision before sending: a failure re-marked while this
+	// send is in flight carries state this send does not — its marker must survive.
+	const revisionBeforeSend = staleCoreSegments.get(newSegment.rundownId)?.get(newSegment.id)
+
+	let sent = false
 	try {
 		if (oldSegment.float && !newSegment.float) {
 			await coreHandler.core.coreMethods.dataSegmentCreate(
 				newSegment.rundownId,
 				await mutateSegment(newSegment)
 			)
+			sent = true
 		} else if (!oldSegment.float && newSegment.float) {
 			await coreHandler.core.coreMethods.dataSegmentDelete(newSegment.rundownId, newSegment.id)
+			sent = true
 		} else if (!oldSegment.float && !newSegment.float) {
 			await coreHandler.core.coreMethods.dataSegmentUpdate(
 				newSegment.rundownId,
 				await mutateSegment(newSegment)
 			)
+			sent = true
 		}
 	} catch (error) {
 		markSegmentStale(newSegment.rundownId, newSegment.id)
 		throw error
 	}
 
+	// A float→float diff sends nothing and proves nothing about connectivity —
+	// in particular it must not clear a pending retry for this segment.
+	if (!sent) return
+
 	// This send converged one segment — use the working connection to heal any
 	// others still diverged in this rundown (e.g. a story moved on after an
 	// earlier move could not retire its original segment).
-	const stale = staleCoreSegments.get(newSegment.rundownId)
-	if (stale) {
-		stale.delete(newSegment.id)
+	const entries = staleCoreSegments.get(newSegment.rundownId)
+	if (entries) {
+		// Clear only when the marker is still exactly the one this send could cover —
+		// unchanged since before the send (including never marked).
+		if (entries.get(newSegment.id) === revisionBeforeSend) entries.delete(newSegment.id)
 		await flushStaleSegments(newSegment.rundownId, newSegment.id)
 	}
 }

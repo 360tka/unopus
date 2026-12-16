@@ -157,21 +157,27 @@ const partsSlice = createSlice({
 	},
 	extraReducers(builder) {
 		builder
-			.addCase(loadParts.pending, (state) => {
+			.addCase(loadParts.pending, (state, action) => {
 				state.status = 'pending'
-				state.rundownId = null
+				// Keep the requested rundown id through pending/rejected — the route
+				// effect keys on it, and nulling it re-dispatches the load in a loop.
+				state.rundownId = action.meta.arg.rundownId
 				state.parts = []
 				state.error = null
 			})
 			.addCase(loadParts.fulfilled, (state, action) => {
+				// A late settlement for a rundown the user has already left must not
+				// overwrite the rows of the one now loaded.
+				if (action.meta.arg.rundownId !== state.rundownId) return
 				state.status = 'succeeded'
 				state.rundownId = action.payload.rundownId
 				state.parts = action.payload.parts
 				state.error = null
 			})
 			.addCase(loadParts.rejected, (state, action) => {
+				if (action.meta.arg.rundownId !== state.rundownId) return
 				state.status = 'failed'
-				state.rundownId = null
+				state.rundownId = action.meta.arg.rundownId
 				state.parts = []
 				state.error = action.error.message ?? 'Unknown Error'
 			})

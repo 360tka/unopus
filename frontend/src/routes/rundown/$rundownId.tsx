@@ -1,5 +1,5 @@
 import { createFileRoute, Outlet } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { AppShell } from '~/components/layout/AppShell'
 import { RundownSidebar } from '~/components/rundown/sidebar'
 import { useAppDispatch, useAppSelector } from '~/store/app'
@@ -27,6 +27,25 @@ function RouteComponent() {
 	const partsRundownId = useAppSelector((state) => state.parts.rundownId)
 	const piecesStatus = useAppSelector((state) => state.pieces.status)
 	const piecesRundownId = useAppSelector((state) => state.pieces.rundownId)
+
+	// Bounded automatic retry: a failed load stays failed (the rejected state keeps
+	// the requested rundown id, so the effect does not loop) — retry a few times
+	// with a delay, then stop. Navigating to another rundown resets the budget.
+	const retryBudgetRef = useRef<{ rundownId: string; attempts: number }>({ rundownId, attempts: 0 })
+	useEffect(() => {
+		if (retryBudgetRef.current.rundownId !== rundownId) {
+			retryBudgetRef.current = { rundownId, attempts: 0 }
+		}
+		const failed = [segmentsStatus, partsStatus, piecesStatus].some((status) => status === 'failed')
+		if (!failed || retryBudgetRef.current.attempts >= 2) return
+		retryBudgetRef.current.attempts += 1
+		const timer = setTimeout(() => {
+			if (segmentsStatus === 'failed') dispatch(loadSegments({ rundownId }))
+			if (partsStatus === 'failed') dispatch(loadParts({ rundownId }))
+			if (piecesStatus === 'failed') dispatch(loadPieces({ rundownId }))
+		}, 3000)
+		return () => clearTimeout(timer)
+	}, [segmentsStatus, partsStatus, piecesStatus, rundownId, dispatch])
 
 	useEffect(() => {
 		if (segmentsStatus === 'idle' || segmentsRundownId !== rundownId) {
