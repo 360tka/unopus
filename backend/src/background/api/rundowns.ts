@@ -12,6 +12,14 @@ import {
 } from '../interfaces'
 import { db } from '../db'
 import { v4 as uuid } from 'uuid'
+import { enqueueCoreSend } from './coreWriteQueue'
+import {
+	rundownPublishMustDefer,
+	clearDependenciesForRundown,
+	markRundownRepublishPending,
+	currentDependencySeq,
+	wakeReleasedSources
+} from './segments'
 import { coreHandler } from '../coreHandler'
 import { getMutatedSegmentsFromRundown } from './segments'
 import { mutations as partMutations } from './parts'
@@ -45,15 +53,36 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 
 	if (wasSynced && !willSync) {
 		// The rundown was synced, but now it should NOT be synced (so we delete it from core)
-		return coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id)
+		return enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id))
 	} else if (!wasSynced && willSync) {
 		// The rundown was not synced, but now it should be synced (so we create it in core)
-		const result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
-		return result
+		// The payload is built inside the queued task — execution-time truth.
+		return enqueueCoreSend(async () => {
+			if (rundownPublishMustDefer(newDocument.id)) {
+				// A source segment in this rundown is waiting on a destination elsewhere —
+				// publishing now would omit the moved story from air entirely.
+				markRundownRepublishPending(newDocument.id)
+				return undefined
+			}
+			const seqAtPreparation = currentDependencySeq()
+			const result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
+			const released = clearDependenciesForRundown(newDocument.id, seqAtPreparation)
+			if (released.length) await wakeReleasedSources(released)
+			return result
+		})
 	} else if (wasSynced && willSync) {
 		// The rundown was synced and still should be synced (so we send an update to core)
-		const result = await coreHandler.core.coreMethods.dataRundownUpdate(await mutateRundown(newDocument))
-		return result
+		return enqueueCoreSend(async () => {
+			if (rundownPublishMustDefer(newDocument.id)) {
+				markRundownRepublishPending(newDocument.id)
+				return undefined
+			}
+			const seqAtPreparation = currentDependencySeq()
+			const result = await coreHandler.core.coreMethods.dataRundownUpdate(await mutateRundown(newDocument))
+			const released = clearDependenciesForRundown(newDocument.id, seqAtPreparation)
+			if (released.length) await wakeReleasedSources(released)
+			return result
+		})
 	}
 }
 
@@ -466,7 +495,7 @@ async function handleCreateRundown(payload: MutationRundownCreate) {
 
 		if (result && result.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(result))
+				await enqueueCoreSend(async () => coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(result)))
 			} catch (error) {
 				console.error(error)
 				returnedError = error
@@ -514,7 +543,7 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 		let coreError: unknown | Error | undefined
 		if (document && 'id' in document && !deleteError && document.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataRundownDelete(document.id)
+				await enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(document.id))
 			} catch (error) {
 				console.error(error)
 				coreError = error

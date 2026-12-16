@@ -22,6 +22,7 @@ import { v4 as uuid } from 'uuid'
 import { coreHandler } from '../coreHandler'
 import { getMutatedPartsFromSegment } from './parts'
 import { mutations as rundownMutations, sendRundownDiffToCore } from './rundowns'
+import { enqueueCoreSend } from './coreWriteQueue'
 import { mutations as partMutations } from './parts'
 import { mutations as pieceMutations } from './pieces'
 import { spliceReorder } from '../util'
@@ -72,37 +73,113 @@ function deleteFailedPresetSegment(segmentId: string): void {
 const staleCoreSegments = new Map<string, Map<string, number>>()
 let staleSegmentRevisionCounter = 0
 
-// Serialize every Core segment write. Deferred replays re-read child state inside
-// their queued task, so an older replay can never overwrite a newer delivered
-// write with stale content — the regression class is closed by construction.
-let coreSendChain: Promise<void> = Promise.resolve()
-function enqueueCoreSend<T>(fn: () => Promise<T>): Promise<T> {
-	const result = coreSendChain.then(fn)
-	coreSendChain = result.then(
-		() => undefined,
-		() => undefined
-	)
-	return result
-}
+// Source segment → destination segments that must be published first, each
+// stamped with the registration sequence. Created at move cutover: no state of
+// the source may reach Core until every destination carries its story, or a
+// story vanishes from air. A source can owe several destinations when multiple
+// stories leave it before the first one publishes. The sequence numbers exist
+// because a successful publish only covers obligations registered before its
+// payload was built — a dependency created while the write was in flight must
+// survive that success.
+const segmentPublishDependencies = new Map<string, Map<string, number>>()
+let dependencySeqCounter = 0
 
-// Source segment → destination segments that must be published first. Created
-// at move cutover: no state of the source may reach Core until every destination
-// carries its story, or a story vanishes from air. A source can owe several
-// destinations when multiple stories leave it before the first one publishes.
-const segmentPublishDependencies = new Map<string, Set<string>>()
-
-export function deferSegmentUntilPublished(sourceSegmentId: string, destinationSegmentId: string): void {
-	if (sourceSegmentId === destinationSegmentId) return
-	const destinations = segmentPublishDependencies.get(sourceSegmentId) ?? new Set<string>()
-	destinations.add(destinationSegmentId)
+export function deferSegmentUntilPublished(sourceSegmentId: string, destinationSegmentId: string): number {
+	if (sourceSegmentId === destinationSegmentId) return 0
+	const destinations = segmentPublishDependencies.get(sourceSegmentId) ?? new Map<string, number>()
+	// Always advance: a second story moving along the same edge while the first
+	// publish is in flight must not be covered by that publish's acknowledgement.
+	destinations.set(destinationSegmentId, ++dependencySeqCounter)
 	segmentPublishDependencies.set(sourceSegmentId, destinations)
+	return destinations.get(destinationSegmentId)!
 }
 
-function clearDependenciesFor(publishedSegmentId: string): void {
-	for (const [source, destinations] of [...segmentPublishDependencies]) {
-		destinations.delete(publishedSegmentId)
-		if (!destinations.size) segmentPublishDependencies.delete(source)
+export function currentDependencySeq(): number {
+	return dependencySeqCounter
+}
+
+// Undo a registration whose move never committed — only the exact obligation
+// instance (by sequence), so overlapping registrations survive.
+export function releaseDependencyObligation(sourceSegmentId: string, destinationSegmentId: string, seq: number): void {
+	const destinations = segmentPublishDependencies.get(sourceSegmentId)
+	if (!destinations || destinations.get(destinationSegmentId) !== seq) return
+	destinations.delete(destinationSegmentId)
+	if (!destinations.size) segmentPublishDependencies.delete(sourceSegmentId)
+}
+
+// A full-rundown publish carries every segment of that rundown — obligations
+// whose source AND destination both live in it are satisfied atomically. But a
+// source inside the publish whose destination lives elsewhere would have its
+// post-move state published while the story never arrived: the whole publish
+// must wait rather than omit the story from air.
+export function rundownPublishMustDefer(rundownId: string): boolean {
+	for (const [source, destinations] of segmentPublishDependencies) {
+		const sourceProbe = probeSegmentRaw(source)
+		if (sourceProbe.state !== 'ok' || sourceProbe.segment.rundownId !== rundownId) continue
+		for (const destination of destinations.keys()) {
+			const destProbe = probeSegmentRaw(destination)
+			if (destProbe.state !== 'ok' || destProbe.segment.rundownId !== rundownId) return true
+		}
 	}
+	return false
+}
+
+// After a successful full-rundown publish: release every obligation whose
+// destination lives in that rundown (the story is now on air there), bounded
+// by the preparation sequence. Returns released sources for waking.
+export function clearDependenciesForRundown(rundownId: string, seqAtPreparation: number): string[] {
+	const released = new Set<string>()
+	for (const [source, destinations] of [...segmentPublishDependencies]) {
+		for (const [destination, seq] of [...destinations]) {
+			if (seq > seqAtPreparation) continue
+			const destProbe = probeSegmentRaw(destination)
+			if (destProbe.state !== 'ok' || destProbe.segment.rundownId !== rundownId) continue
+			destinations.delete(destination)
+		}
+		if (!destinations.size) {
+			segmentPublishDependencies.delete(source)
+			released.add(source)
+		}
+	}
+	return [...released]
+}
+
+// True when publishing `destinationSegmentId` can never release `sourceSegmentId`
+// because a chain of obligations already leads back — a swap during an outage
+// has no publish order that keeps both stories on air, so the move causing it
+// must be refused before it commits.
+export function moveWouldCreateDependencyCycle(sourceSegmentId: string, destinationSegmentId: string): boolean {
+	const visited = new Set<string>()
+	const queue = [destinationSegmentId]
+	while (queue.length) {
+		const current = queue.pop()!
+		if (current === sourceSegmentId) return true
+		if (visited.has(current)) continue
+		visited.add(current)
+		for (const next of segmentPublishDependencies.get(current)?.keys() ?? []) queue.push(next)
+	}
+	return false
+}
+
+// Clear obligations toward a destination that a successful publish covers:
+// those registered before the payload was built (seqAtPreparation). With no
+// sequence bound, everything toward it is covered — used where publication is
+// vacuous (unsynced rundown). Returns the sources fully released, so their
+// rundowns can be woken even when they are not the publishing rundown.
+function clearDependenciesFor(publishedSegmentId: string, seqAtPreparation?: number): string[] {
+	const released: string[] = []
+	for (const [source, destinations] of [...segmentPublishDependencies]) {
+		for (const [destination, seq] of [...destinations]) {
+			if (destination !== publishedSegmentId) continue
+			if (seqAtPreparation !== undefined && seq > seqAtPreparation) continue
+			destinations.delete(destination)
+		}
+		if (!destinations.size) {
+			segmentPublishDependencies.delete(source)
+			released.push(source)
+		}
+	}
+	return released
 }
 
 export function markSegmentStale(rundownId: string, segmentId: string): void {
@@ -143,9 +220,49 @@ function probeSegmentRaw(segmentId: string): SegmentProbe {
 	}
 }
 
+// Rundown-level publishes deferred behind cross-rundown move dependencies:
+// re-attempted exactly when the blocking obligations clear.
+const pendingRundownRepublish = new Set<string>()
+export function markRundownRepublishPending(rundownId: string): void {
+	pendingRundownRepublish.add(rundownId)
+}
+
+// A release can belong to a different rundown than the one that just published
+// (cross-rundown moves). Wake whatever rundown each released source lives in so
+// its queued retirement is retried instead of waiting for unrelated activity.
+export async function wakeReleasedSources(released: string[]): Promise<void> {
+	const rundowns = new Set<string>()
+	for (const sourceId of released) {
+		const probe = probeSegmentRaw(sourceId)
+		if (probe.state === 'ok') rundowns.add(probe.segment.rundownId)
+	}
+	for (const rundownId of rundowns) await flushStaleSegments(rundownId, '')
+	// Dependencies just cleared — republish any rundown whose full update was
+	// held back while they were pending. Best-effort: failure leaves the next
+	// operator edit to carry the metadata; the stories are already safe.
+	for (const rundownId of [...pendingRundownRepublish]) {
+		pendingRundownRepublish.delete(rundownId)
+		try {
+			const { result } = await rundownMutations.read({ id: rundownId })
+			if (result && !Array.isArray(result) && result.sync && !result.isTemplate) {
+				await sendRundownDiffToCore(result, result)
+			}
+		} catch (error) {
+			console.error('Deferred rundown republish failed', rundownId, error)
+		}
+	}
+}
+
 async function flushStaleSegments(rundownId: string, exceptSegmentId: string): Promise<void> {
 	const entries = staleCoreSegments.get(rundownId)
 	if (!entries) return
+	// Nothing may be republished into a rundown that sync has since turned off —
+	// its removal from Core is the current truth.
+	const { result: rd } = await rundownMutations.read({ id: rundownId })
+	if (rd && !Array.isArray(rd) && rd.sync === false) {
+		staleCoreSegments.delete(rundownId)
+		return
+	}
 	for (const [segmentId, revision] of [...entries]) {
 		if (segmentId === exceptSegmentId) continue
 		// The scan snapshot is revision-checked: re-marked entries are left for a
@@ -168,10 +285,20 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 				// Child state is read inside the serialized task — the replay always
 				// carries the newest truth at the moment it is written.
 				const currentSegment = probe.segment
+				let seqAtPreparation = 0
 				const replaySent = await enqueueCoreSend(async () => {
 					// Re-checked at execution time: a dependency registered while this
 					// replay waited in the queue must still hold the write back.
 					if (segmentPublishDependencies.has(segmentId)) return false
+					// Revalidated at execution time: the scan probe is stale the moment
+					// it is taken — a deletion committed while this replay waited must
+					// not be undone by recreating the segment in Core.
+					const now = probeSegmentRaw(segmentId)
+					if (now.state !== 'ok' || now.documentText !== probe.documentText) {
+						markSegmentStale(rundownId, segmentId)
+						return false
+					}
+					seqAtPreparation = dependencySeqCounter
 					const mutated = await mutateSegment(currentSegment)
 					try {
 						await coreHandler.core.coreMethods.dataSegmentUpdate(rundownId, mutated)
@@ -185,13 +312,21 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 					return true
 				})
 				if (!replaySent) continue
+				if (entries.get(segmentId) === revision) entries.delete(segmentId)
+				const released = clearDependenciesFor(segmentId, seqAtPreparation)
+				if (released.length) await wakeReleasedSources(released)
+				continue
 			} else {
 				// Confirmed missing, floated, or re-homed under another rundown — Core
 				// should not carry it here. Never send its content across rundowns.
 				await enqueueCoreSend(() => coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId))
+				// A destination that no longer publishes can never satisfy obligations
+				// toward it — the story it owed is gone or intentionally off air, so
+				// the sources it held back may publish again.
+				const released = clearDependenciesFor(segmentId)
+				if (released.length) await wakeReleasedSources(released)
 			}
 			if (entries.get(segmentId) === revision) entries.delete(segmentId)
-			clearDependenciesFor(segmentId)
 		} catch (error) {
 			console.error('Failed to resync stale segment', segmentId, error)
 			markSegmentStale(rundownId, segmentId)
@@ -212,7 +347,8 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		// callers behave exactly as before, and drop any publication dependencies:
 		// they are vacuous while nothing is delivered, and a later sync-on performs
 		// a full rundown publish anyway.
-		clearDependenciesFor(newSegment.id)
+		const released = clearDependenciesFor(newSegment.id)
+		if (released.length) await wakeReleasedSources(released)
 		return true
 	}
 
@@ -231,12 +367,16 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 
 	type SendOutcome = 'sent' | 'deferred' | 'noop'
 	let outcome: SendOutcome
+	let seqAtPreparation = 0
 	try {
 		outcome = await enqueueCoreSend<SendOutcome>(async () => {
 			// Re-checked at execution time: a move can register its dependency while
 			// this write is still waiting in the queue — the write must not publish
 			// a source state that omits the moved story.
 			if (segmentPublishDependencies.has(newSegment.id)) return 'deferred'
+			// Registration is post-commit, so anything stamped before this point is
+			// already inside the payload this task is about to build.
+			seqAtPreparation = dependencySeqCounter
 			if (oldSegment.float && !newSegment.float) {
 				await coreHandler.core.coreMethods.dataSegmentCreate(
 					newSegment.rundownId,
@@ -275,7 +415,13 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 	// This send converged one segment — use the working connection to heal any
 	// others still diverged in this rundown (e.g. a story moved on after an
 	// earlier move could not retire its original segment).
-	if (sent) clearDependenciesFor(newSegment.id)
+	if (sent) {
+		// Content publishes release only obligations they provably carry; the delete
+		// transition releases unconditionally because the destination can never
+		// satisfy them (same rule as the replay path).
+		const released = clearDependenciesFor(newSegment.id, seqAtPreparation)
+		if (released.length) await wakeReleasedSources(released)
+	}
 	const entries = staleCoreSegments.get(newSegment.rundownId)
 	if (entries) {
 		// Clear only when the marker is still exactly the one this send could cover —
@@ -1057,15 +1203,27 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 		const { result: document } = await mutations.read({ id: payload.id })
 		const { error: deleteError } = await mutations.delete(payload)
 
-		if (deleteError) returnedError = deleteError
-
-		if (document && 'id' in document) {
+		if (deleteError) {
+			// The row may still exist locally — deleting it in Core would diverge the
+			// systems in the destructive direction. Report only.
+			returnedError = deleteError
+		} else if (document && 'id' in document) {
 			const { result: rundown } = await rundownMutations.read({ id: document.rundownId })
 			if (rundown && !Array.isArray(rundown) && rundown.sync) {
 				try {
-					await coreHandler.core.coreMethods.dataSegmentDelete(document.rundownId, document.id)
+					// Serialized with replays: ordering between a deletion and a queued
+					// recovery write is decided by commit order, not network luck.
+					await enqueueCoreSend(() =>
+						coreHandler.core.coreMethods.dataSegmentDelete(document.rundownId, document.id)
+					)
+					// Deleting a destination retires its obligations — the story is gone.
+					const released = clearDependenciesFor(document.id)
+					if (released.length) await wakeReleasedSources(released)
 				} catch (error) {
 					console.error(error)
+					// The segment is gone locally but possibly not in Core — record it so
+					// the confirmed-missing replay retries the delete.
+					markSegmentStale(document.rundownId, document.id)
 					returnedError = error
 				}
 			}

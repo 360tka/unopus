@@ -27,11 +27,14 @@ import { v4 as uuid } from 'uuid'
 import { coreHandler } from '../coreHandler'
 import { getMutatedPiecesFromPart } from './pieces'
 import { mutations as rundownMutations } from './rundowns'
+import { enqueueCoreSend } from './coreWriteQueue'
 import {
 	mutations as segmentsMutations,
 	sendSegmentDiffToCore,
 	markSegmentStale,
-	deferSegmentUntilPublished
+	deferSegmentUntilPublished,
+	moveWouldCreateDependencyCycle,
+	releaseDependencyObligation
 } from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
@@ -175,20 +178,35 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 
 	const wasExcluded = partExcludedFromSofie(oldPart)
 	const isExcluded = partExcludedFromSofie(newPart)
+	// Serialized with every other Core write; the payload is built inside the
+	// queued task so it carries the committed truth at execution time, not at
+	// call time — a full-segment replay can never overwrite this with older state.
+	// Fire-and-forget per historical behavior, but failures are observed: a
+	// rejected write marks the owning segment stale so recovery republishes the
+	// full state, and the rejection never floats unhandled.
+	const observeFailure = (promise: Promise<unknown>) =>
+		promise.catch((error) => {
+			console.error('Part write to Core failed — segment marked for recovery', error)
+			markSegmentStale(newPart.rundownId, newPart.segmentId)
+		})
 	if (wasExcluded && !isExcluded) {
 		// Restored from float/skip — push a fresh update into Sofie.
-		coreHandler.core.coreMethods.dataPartUpdate(
-			newPart.rundownId,
-			newPart.segmentId,
-			await mutatePart(newPart)
+		observeFailure(
+			enqueueCoreSend(async () =>
+				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
+			)
 		)
 	} else if (!wasExcluded && isExcluded) {
-		coreHandler.core.coreMethods.dataPartDelete(newPart.rundownId, newPart.segmentId, newPart.id)
+		observeFailure(
+			enqueueCoreSend(() =>
+				coreHandler.core.coreMethods.dataPartDelete(newPart.rundownId, newPart.segmentId, newPart.id)
+			)
+		)
 	} else if (!wasExcluded && !isExcluded) {
-		coreHandler.core.coreMethods.dataPartUpdate(
-			newPart.rundownId,
-			newPart.segmentId,
-			await mutatePart(newPart)
+		observeFailure(
+			enqueueCoreSend(async () =>
+				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
+			)
 		)
 	}
 }
@@ -952,15 +970,18 @@ async function handlePartCreate(payload: MutationPartCreate, io?: Server, editor
 			const { result: rundown } = await rundownMutations.read({ id: result.rundownId })
 			if (rundown && !Array.isArray(rundown) && rundown.sync) {
 				try {
-					const { result: syncedPart } = await mutations.readOne(result.id)
-					const partForExport = syncedPart ?? result
-					await coreHandler.core.coreMethods.dataPartCreate(
-						result.rundownId,
-						result.segmentId,
-						await mutatePart(partForExport)
-					)
+					await enqueueCoreSend(async () => {
+						const { result: syncedPart } = await mutations.readOne(result.id)
+						const partForExport = syncedPart ?? result
+						await coreHandler.core.coreMethods.dataPartCreate(
+							result.rundownId,
+							result.segmentId,
+							await mutatePart(partForExport)
+						)
+					})
 				} catch (error) {
 					console.error(error)
+					markSegmentStale(result.rundownId, result.segmentId)
 					returnedError = error
 				}
 			}
@@ -1074,42 +1095,63 @@ async function handlePartMove(payload: MutationPartMove) {
 		if (targetError) throw targetError
 
 		if (document && target) {
+			const { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
+			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
+
+			// A move whose destination is itself waiting on this source would close a
+			// dependency cycle — a swap mid-outage has no publish order that keeps
+			// both stories on air. Refuse before committing; the operator retries
+			// once recovery has published the first move.
+			if (
+				document.segmentId !== target.segmentId &&
+				moveWouldCreateDependencyCycle(document.segmentId, target.segmentId)
+			) {
+				throw new Error('Cannot move here while the rundown is resynchronizing — please retry shortly')
+			}
+			// The dependency is registered BEFORE the local commit: a projection of
+			// the source that runs in the commit/registration gap could otherwise
+			// omit the story before the destination publishes. If the move fails or
+			// conflicts, exactly this registration is rolled back. A floated
+			// destination never publishes — but it also never carries the story on
+			// air, so retiring the source needs no protection there.
+			const crossSegment =
+				sourceSegment && targetSegment && sourceSegment.id !== targetSegment.id && !targetSegment.float
+			const dependencySeq = crossSegment
+				? deferSegmentUntilPublished(sourceSegment!.id, targetSegment!.id)
+				: 0
 			// Relocate from the authoritative saved rows — the client drag payload is a
 			// snapshot that can be stale (another editor may have saved timing since).
 			const { result, error } = await mutations.move(document, target, targetIndex, {
 				partDocument: sourceRevision.partDocument,
 				pieceDocuments: sourceRevision.pieceDocuments
 			})
-			if (error) throw error
+			if (error) {
+				if (dependencySeq) releaseDependencyObligation(sourceSegment!.id, targetSegment!.id, dependencySeq)
+				throw error
+			}
 
 			// The move is committed in SQLite at this point — keep the result even if a
 			// Core segment update below fails, so the editor navigates to the real
 			// destination instead of treating the relocated part as refused.
 			returnedResult = result
 
-			const { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
-			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
-
 			if (result && sourceSegment && targetSegment) {
-				// The dependency is registered at cutover — before any send — so a
-				// write of the source can never publish a state omitting the moved
-				// story, not even one already queued when the move committed. It is
-				// released by the first successful publish of the destination. A
-				// floated destination never publishes — but it also never carries the
-				// story on air, so retiring the source needs no protection there.
-				const crossSegment = sourceSegment.id !== targetSegment.id
-				if (crossSegment && !targetSegment.float) {
-					deferSegmentUntilPublished(sourceSegment.id, targetSegment.id)
-				}
 				// Destination first: if the second send fails, Core keeps the story in
 				// both segments — a visible duplicate the operator can resolve — rather
 				// than silently absent from air.
 				let sendError: unknown
 				let destinationPublished = false
-				try {
-					destinationPublished = await sendSegmentDiffToCore(targetSegment, targetSegment)
-				} catch (error) {
-					sendError = error
+				if (targetSegment.float) {
+					// A floated destination intentionally carries nothing on air — the
+					// story is benched, not failed. Nothing is owed, so the source can
+					// retire immediately; this is not a deferral.
+					destinationPublished = true
+				} else {
+					try {
+						destinationPublished = await sendSegmentDiffToCore(targetSegment, targetSegment)
+					} catch (error) {
+						sendError = error
+					}
 				}
 				if (destinationPublished) {
 					try {
@@ -1200,13 +1242,12 @@ async function handlePartDelete(payload: MutationRundownDelete, io?: Server) {
 		const { result: rundown } = await rundownMutations.read({ id: document.rundownId })
 		if (rundown && !Array.isArray(rundown) && rundown.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataPartDelete(
-					document.rundownId,
-					document.segmentId,
-					document.id
+				await enqueueCoreSend(() =>
+					coreHandler.core.coreMethods.dataPartDelete(document.rundownId, document.segmentId, document.id)
 				)
 			} catch (error) {
 				console.error(error)
+				markSegmentStale(document.rundownId, document.segmentId)
 				returnedError = error
 			}
 		}
@@ -1228,10 +1269,8 @@ export async function sendPartUpdateToCore(partId: string) {
 			return
 		}
 
-		await coreHandler.core.coreMethods.dataPartUpdate(
-			result.rundownId,
-			result.segmentId,
-			await mutatePart(result)
+		await enqueueCoreSend(async () =>
+			coreHandler.core.coreMethods.dataPartUpdate(result.rundownId, result.segmentId, await mutatePart(result))
 		)
 	}
 }

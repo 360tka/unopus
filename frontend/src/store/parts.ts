@@ -77,21 +77,32 @@ export const copyPart = createAppAsyncThunk(
 			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part copy failed')
 		}
 		const copiedPart = partResult as Part
-		dispatch(pushPart(copiedPart))
-		await dispatch(loadPieces({ rundownId: payload.rundownId }))
+		// The copy committed — but inserting it into the store only makes sense
+		// while its rundown is still the active one.
+		if (getState().parts.rundownId === payload.rundownId) {
+			dispatch(pushPart(copiedPart))
+			if (getState().pieces.rundownId === payload.rundownId) {
+				await dispatch(loadPieces({ rundownId: payload.rundownId }))
+			}
+		}
 
 		return copiedPart
 	}
 )
 export const movePart = createAppAsyncThunk(
 	'parts/movePart',
-	async (payload: MutationPartMove, { dispatch }) => {
+	async (payload: MutationPartMove, { dispatch, getState }) => {
 		const partResult = (await ipcAPI.movePart(payload)) as Part | { error?: string } | undefined
 
 		//update parts and pieces — even on failure: a move can be committed locally
-		//yet reported as failed (e.g. Core delivery), so the sidebar must reflect SQLite
-		await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
-		await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
+		//yet reported as failed (e.g. Core delivery), so the sidebar must reflect SQLite.
+		//Guarded like copy: a reload after navigation would hijack the active slices.
+		if (getState().parts.rundownId === payload.sourcePart.rundownId) {
+			await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
+			if (getState().pieces.rundownId === payload.sourcePart.rundownId) {
+				await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
+			}
+		}
 
 		// The socket sends `{ error }` when the move was refused or rolled back — only a
 		// committed destination part may drive navigation.

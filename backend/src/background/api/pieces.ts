@@ -857,7 +857,11 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
 }
 
 export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedPiece[]> {
-	const { result: pieces } = await mutations.read({ partId: partId })
+	// Same contract as the segment/part reads above it: a failed read must never
+	// become an empty piece list inside a full-state publish — recovery would
+	// acknowledge a story missing its pieces.
+	const { result: pieces, error } = await mutations.read({ partId: partId })
+	if (error) throw error
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
