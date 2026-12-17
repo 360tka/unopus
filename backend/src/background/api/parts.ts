@@ -34,7 +34,8 @@ import {
 	markSegmentStale,
 	deferSegmentUntilPublished,
 	moveWouldCreateDependencyCycle,
-	releaseDependencyObligation
+	releaseDependencyObligation,
+	segmentPublishIsDeferred
 } from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
@@ -1004,7 +1005,17 @@ async function handleCopyPart(payload: MutationPartCopy, editor?: SessionUser) {
 			const { result: targetSegment } = await segmentsMutations.readOne(result.part.segmentId)
 
 			if (targetSegment) {
-				await sendSegmentDiffToCore(targetSegment, targetSegment)
+				const published = await sendSegmentDiffToCore(targetSegment, targetSegment)
+				if (!published && segmentPublishIsDeferred(targetSegment.id)) {
+					// The copy is committed locally and queued behind a move dependency —
+					// not a failure, but air state lags: warn without un-committing.
+					// An intentional no-op (floated segment) stays silent.
+					result.part = {
+						...result.part,
+						coreSyncWarning:
+							'Part copied, but publishing to Sofie Core is deferred behind an earlier move — the on-air rundown may be out of date until the next successful sync.',
+					} as typeof result.part
+				}
 			} else throw new Error('Cannot find the target segment to send to Core while copying part.')
 		} catch (error) {
 			console.error(error)
@@ -1095,8 +1106,8 @@ async function handlePartMove(payload: MutationPartMove) {
 		if (targetError) throw targetError
 
 		if (document && target) {
-			const { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
-			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
+			let { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
+			let { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
 
 			// A move whose destination is itself waiting on this source would close a
 			// dependency cycle — a swap mid-outage has no publish order that keeps
@@ -1136,6 +1147,14 @@ async function handlePartMove(payload: MutationPartMove) {
 			returnedResult = result
 
 			if (result && sourceSegment && targetSegment) {
+				// Publish the latest segment state, not what was read before the move —
+				// a concurrent rename/rank change or float toggle during the move must
+				// not be overwritten by stale captured metadata.
+				const { result: liveSourceSegment } = await segmentsMutations.readOne(document.segmentId)
+				const { result: liveTargetSegment } = await segmentsMutations.readOne(target.segmentId)
+				if (liveSourceSegment) sourceSegment = liveSourceSegment
+				if (liveTargetSegment) targetSegment = liveTargetSegment
+
 				// Destination first: if the second send fails, Core keeps the story in
 				// both segments — a visible duplicate the operator can resolve — rather
 				// than silently absent from air.
@@ -1155,7 +1174,13 @@ async function handlePartMove(payload: MutationPartMove) {
 				}
 				if (destinationPublished) {
 					try {
-						await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+						const sourcePublished = await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+						if (!sourcePublished) {
+							// Deferred behind another in-flight move — not a failure, but
+							// not converged either: same operator warning, retry preserved.
+							markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
+							sendError = sendError ?? new Error('Source segment publish deferred behind an earlier move')
+						}
 					} catch (error) {
 						sendError = sendError ?? error
 					}
@@ -1269,9 +1294,16 @@ export async function sendPartUpdateToCore(partId: string) {
 			return
 		}
 
-		await enqueueCoreSend(async () =>
-			coreHandler.core.coreMethods.dataPartUpdate(result.rundownId, result.segmentId, await mutatePart(result))
-		)
+		await enqueueCoreSend(async () => {
+			try {
+				await coreHandler.core.coreMethods.dataPartUpdate(result.rundownId, result.segmentId, await mutatePart(result))
+			} catch (error) {
+				// A projection failure must recover exactly like a delivery failure —
+				// never publish an incomplete payload, never lose the edit silently.
+				markSegmentStale(result.rundownId, result.segmentId)
+				throw error
+			}
+		})
 	}
 }
 

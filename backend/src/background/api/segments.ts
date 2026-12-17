@@ -94,6 +94,12 @@ export function deferSegmentUntilPublished(sourceSegmentId: string, destinationS
 	return destinations.get(destinationSegmentId)!
 }
 
+// Whether a false publish result means "held back by a move dependency" (the
+// caller should warn) rather than "nothing was owed" (floated/no-op — silent).
+export function segmentPublishIsDeferred(segmentId: string): boolean {
+	return segmentPublishDependencies.has(segmentId)
+}
+
 export function currentDependencySeq(): number {
 	return dependencySeqCounter
 }

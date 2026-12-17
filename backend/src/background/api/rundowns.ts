@@ -53,7 +53,13 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 
 	if (wasSynced && !willSync) {
 		// The rundown was synced, but now it should NOT be synced (so we delete it from core)
-		return enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id))
+		const deleteResult = await enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id))
+		// A destination in this rundown can never publish now — obligations toward it
+		// are unsatisfiable, and the sources they hold must not stay blocked (or keep
+		// the old story on air) waiting for a publish that will never come.
+		const released = clearDependenciesForRundown(oldDocument.id, Number.MAX_SAFE_INTEGER)
+		if (released.length) await wakeReleasedSources(released)
+		return deleteResult
 	} else if (!wasSynced && willSync) {
 		// The rundown was not synced, but now it should be synced (so we create it in core)
 		// The payload is built inside the queued task — execution-time truth.
