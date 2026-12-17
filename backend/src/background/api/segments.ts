@@ -82,15 +82,25 @@ let staleSegmentRevisionCounter = 0
 // payload was built — a dependency created while the write was in flight must
 // survive that success.
 const segmentPublishDependencies = new Map<string, Map<string, number>>()
+// The source's rundown captured at registration: membership checks must not
+// depend on reading the source itself, because a failed read is exactly the
+// case the guard exists for — and it must fail closed only for its own
+// rundown, never for unrelated ones.
+const dependencySourceRundowns = new Map<string, string>()
 let dependencySeqCounter = 0
 
-export function deferSegmentUntilPublished(sourceSegmentId: string, destinationSegmentId: string): number {
+export function deferSegmentUntilPublished(
+	sourceSegmentId: string,
+	destinationSegmentId: string,
+	sourceRundownId: string
+): number {
 	if (sourceSegmentId === destinationSegmentId) return 0
 	const destinations = segmentPublishDependencies.get(sourceSegmentId) ?? new Map<string, number>()
 	// Always advance: a second story moving along the same edge while the first
 	// publish is in flight must not be covered by that publish's acknowledgement.
 	destinations.set(destinationSegmentId, ++dependencySeqCounter)
 	segmentPublishDependencies.set(sourceSegmentId, destinations)
+	dependencySourceRundowns.set(sourceSegmentId, sourceRundownId)
 	return destinations.get(destinationSegmentId)!
 }
 
@@ -112,6 +122,7 @@ export function releaseDependencyObligation(sourceSegmentId: string, destination
 	destinations.delete(destinationSegmentId)
 	if (!destinations.size) {
 		segmentPublishDependencies.delete(sourceSegmentId)
+		dependencySourceRundowns.delete(sourceSegmentId)
 		// The source may hold a deferred publish that was waiting on exactly this
 		// obligation — the caller must wake it or it sits stale until unrelated
 		// activity happens to flush it.
@@ -127,6 +138,10 @@ export function releaseDependencyObligation(sourceSegmentId: string, destination
 // must wait rather than omit the story from air.
 export function rundownPublishMustDefer(rundownId: string): boolean {
 	for (const [source, destinations] of segmentPublishDependencies) {
+		// Membership comes from the registration-time capture: a failed read must
+		// fail closed for the source's own rundown only, and a source registered
+		// elsewhere can never block this rundown no matter what its probe says.
+		if (dependencySourceRundowns.get(source) !== rundownId) continue
 		const sourceProbe = probeSegmentRaw(source)
 		// An unreadable source proves nothing — publishing could still omit its
 		// moved story, so the publish must wait rather than gamble.
@@ -154,6 +169,7 @@ export function clearDependenciesForRundown(rundownId: string, seqAtPreparation:
 		}
 		if (!destinations.size) {
 			segmentPublishDependencies.delete(source)
+			dependencySourceRundowns.delete(source)
 			released.add(source)
 		}
 	}
@@ -192,6 +208,7 @@ export function clearDependenciesFor(publishedSegmentId: string, seqAtPreparatio
 		}
 		if (!destinations.size) {
 			segmentPublishDependencies.delete(source)
+			dependencySourceRundowns.delete(source)
 			released.push(source)
 		}
 	}
@@ -985,17 +1002,30 @@ export const mutations = {
 		}
 	},
 	async delete(payload: MutationSegmentDelete): Promise<{ error?: Error }> {
+		// Only roll back a transaction this call actually opened: rolling back when
+		// BEGIN failed would end a transaction owned by someone else, and a failed
+		// delete left unrolled poisons every later write on this connection.
+		let transactionOpen = false
 		try {
 			db.exec('BEGIN TRANSACTION')
+			transactionOpen = true
 
 			db.prepare('DELETE FROM pieces WHERE segmentId = ?').run(payload.id)
 			db.prepare('DELETE FROM parts WHERE segmentId = ?').run(payload.id)
 			db.prepare('DELETE FROM segments WHERE id = ?').run(payload.id)
 
 			db.exec('COMMIT')
+			transactionOpen = false
 
 			return {}
 		} catch (e) {
+			if (transactionOpen) {
+				try {
+					db.exec('ROLLBACK')
+				} catch (rollbackError) {
+					console.error('Failed to roll back segment delete', rollbackError)
+				}
+			}
 			console.error(e)
 			return { error: e as Error }
 		}

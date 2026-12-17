@@ -1133,7 +1133,7 @@ async function handlePartMove(payload: MutationPartMove) {
 			const crossSegment =
 				sourceSegment && targetSegment && sourceSegment.id !== targetSegment.id && !targetSegment.float
 			const dependencySeq = crossSegment
-				? deferSegmentUntilPublished(sourceSegment!.id, targetSegment!.id)
+				? deferSegmentUntilPublished(sourceSegment!.id, targetSegment!.id, sourceSegment!.rundownId)
 				: 0
 			// Relocate from the authoritative saved rows — the client drag payload is a
 			// snapshot that can be stale (another editor may have saved timing since).
