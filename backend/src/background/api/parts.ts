@@ -35,7 +35,8 @@ import {
 	deferSegmentUntilPublished,
 	moveWouldCreateDependencyCycle,
 	releaseDependencyObligation,
-	segmentPublishIsDeferred
+	segmentPublishIsDeferred,
+	wakeReleasedSources
 } from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
@@ -1141,7 +1142,15 @@ async function handlePartMove(payload: MutationPartMove) {
 				pieceDocuments: sourceRevision.pieceDocuments
 			})
 			if (error) {
-				if (dependencySeq) releaseDependencyObligation(sourceSegment!.id, targetSegment!.id, dependencySeq)
+				if (dependencySeq && releaseDependencyObligation(sourceSegment!.id, targetSegment!.id, dependencySeq)) {
+					// The rolled-back obligation was the source's last: anything it held
+					// back can publish now instead of waiting for unrelated activity.
+					// Fire-and-forget — the wake is itself recovery, a later edit
+					// retries it if this one fails.
+					void wakeReleasedSources([sourceSegment!.id]).catch((wakeError) => {
+						console.error('Failed to wake source after move rollback', wakeError)
+					})
+				}
 				throw error
 			}
 
@@ -1179,7 +1188,7 @@ async function handlePartMove(payload: MutationPartMove) {
 				if (destinationPublished) {
 					try {
 						const sourcePublished = await sendSegmentDiffToCore(sourceSegment, sourceSegment)
-						if (!sourcePublished && segmentPublishIsDeferred(sourceSegment.id)) {
+						if (!sourcePublished && !sourceSegment.float && segmentPublishIsDeferred(sourceSegment.id)) {
 							// Deferred behind another in-flight move — not a failure, but
 							// not converged either: same operator warning, retry preserved.
 							// A floated or otherwise nothing-owed source stays silent.

@@ -106,11 +106,18 @@ export function currentDependencySeq(): number {
 
 // Undo a registration whose move never committed — only the exact obligation
 // instance (by sequence), so overlapping registrations survive.
-export function releaseDependencyObligation(sourceSegmentId: string, destinationSegmentId: string, seq: number): void {
+export function releaseDependencyObligation(sourceSegmentId: string, destinationSegmentId: string, seq: number): boolean {
 	const destinations = segmentPublishDependencies.get(sourceSegmentId)
-	if (!destinations || destinations.get(destinationSegmentId) !== seq) return
+	if (!destinations || destinations.get(destinationSegmentId) !== seq) return false
 	destinations.delete(destinationSegmentId)
-	if (!destinations.size) segmentPublishDependencies.delete(sourceSegmentId)
+	if (!destinations.size) {
+		segmentPublishDependencies.delete(sourceSegmentId)
+		// The source may hold a deferred publish that was waiting on exactly this
+		// obligation — the caller must wake it or it sits stale until unrelated
+		// activity happens to flush it.
+		return true
+	}
+	return false
 }
 
 // A full-rundown publish carries every segment of that rundown — obligations
@@ -121,6 +128,9 @@ export function releaseDependencyObligation(sourceSegmentId: string, destination
 export function rundownPublishMustDefer(rundownId: string): boolean {
 	for (const [source, destinations] of segmentPublishDependencies) {
 		const sourceProbe = probeSegmentRaw(source)
+		// An unreadable source proves nothing — publishing could still omit its
+		// moved story, so the publish must wait rather than gamble.
+		if (sourceProbe.state === 'error') return true
 		if (sourceProbe.state !== 'ok' || sourceProbe.segment.rundownId !== rundownId) continue
 		for (const destination of destinations.keys()) {
 			const destProbe = probeSegmentRaw(destination)
@@ -232,6 +242,9 @@ const pendingRundownRepublish = new Set<string>()
 export function markRundownRepublishPending(rundownId: string): void {
 	pendingRundownRepublish.add(rundownId)
 }
+export function clearRundownRepublishPending(rundownId: string): void {
+	pendingRundownRepublish.delete(rundownId)
+}
 
 // A release can belong to a different rundown than the one that just published
 // (cross-rundown moves). Wake whatever rundown each released source lives in so
@@ -241,6 +254,11 @@ export async function wakeReleasedSources(released: string[]): Promise<void> {
 	for (const sourceId of released) {
 		const probe = probeSegmentRaw(sourceId)
 		if (probe.state === 'ok') rundowns.add(probe.segment.rundownId)
+		// An unreadable or missing probe must not strand the retry: the stale map
+		// itself records which rundown is still waiting on this segment.
+		for (const [rundownId, entries] of staleCoreSegments) {
+			if (entries.has(sourceId)) rundowns.add(rundownId)
+		}
 	}
 	for (const rundownId of rundowns) await flushStaleSegments(rundownId, '')
 	// Dependencies just cleared — republish any rundown whose full update was
@@ -389,12 +407,12 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		return true
 	}
 
-	// A float transition is an explicit retirement, not a projection: the operator
-	// took the segment off air, and a pending move must not keep it live. Only
-	// content-carrying writes defer behind move dependencies.
-	const isRetirement = !oldSegment.float && newSegment.float
+	// Only content-carrying writes defer behind move dependencies. A floated target
+	// state publishes nothing at all — either a no-op (float→float) or an explicit
+	// retirement the operator must always see honored — so neither may be held back.
+	const carriesContent = !newSegment.float
 	// Fast-path check — the authoritative one runs inside the queued task below.
-	if (!isRetirement && segmentPublishDependencies.has(newSegment.id)) {
+	if (carriesContent && segmentPublishDependencies.has(newSegment.id)) {
 		// A source whose move destination has not published yet must not go out at
 		// all — even for unrelated direct edits, the full-state write would omit the
 		// moved story. Defer it; recovery delivers once the dependency clears.
@@ -415,7 +433,7 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 			// this write is still waiting in the queue — the write must not publish
 			// a source state that omits the moved story. Retirement is exempt: the
 			// operator's decision to take the segment off air is always honored.
-			if (!isRetirement && segmentPublishDependencies.has(newSegment.id)) return 'deferred'
+			if (carriesContent && segmentPublishDependencies.has(newSegment.id)) return 'deferred'
 			// Registration is post-commit, so anything stamped before this point is
 			// already inside the payload this task is about to build.
 			seqAtPreparation = dependencySeqCounter
@@ -1101,6 +1119,11 @@ async function handleCreateSegment(payload: MutationSegmentCreate) {
 					markSegmentStale(result.rundownId, result.id)
 					returnedError = error
 				}
+				if (!returnedError) {
+					// The connection provably works — heal anything else diverged in
+					// this rundown, same as segment diff sends do.
+					await flushStaleSegments(result.rundownId, '')
+				}
 			}
 		}
 
@@ -1246,7 +1269,13 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 	{
 		let returnedError: unknown | Error | undefined
 
-		const { result: document } = await mutations.read({ id: payload.id })
+		const { result: document, error: readError } = await mutations.read({ id: payload.id })
+		// An unreadable document means no rundown id, no Core cleanup, no obligation
+		// release — a committed delete in that state is unrecoverable divergence.
+		// Refuse it; the operator can retry when the read recovers.
+		if (!document && readError) {
+			return { error: readError instanceof Error ? readError : new Error(String(readError)) }
+		}
 		const { error: deleteError } = await mutations.delete(payload)
 
 		if (deleteError) {
@@ -1272,6 +1301,10 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 					// the confirmed-missing replay retries the delete.
 					markSegmentStale(document.rundownId, document.id)
 					returnedError = error
+				}
+				if (!returnedError) {
+					// The connection provably works — heal anything else diverged here.
+					await flushStaleSegments(document.rundownId, document.id)
 				}
 			}
 			// Retired regardless of Core eligibility or outcome: the destination no

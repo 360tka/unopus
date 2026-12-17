@@ -18,6 +18,7 @@ import {
 	clearDependenciesFor,
 	clearDependenciesForRundown,
 	markRundownRepublishPending,
+	clearRundownRepublishPending,
 	currentDependencySeq,
 	wakeReleasedSources
 } from './segments'
@@ -566,7 +567,13 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 }
 async function handleDeleteRundown(payload: MutationRundownDelete) {
 	{
-		const { result: document } = await mutations.read({ id: payload.id })
+		const { result: document, error: readError } = await mutations.read({ id: payload.id })
+		// Without the document there is no sync state, no captured segment list, no
+		// obligation cleanup — committing the delete now would strand obligations
+		// and skip Core removal silently. Refuse; the operator can retry.
+		if (!document && readError) {
+			return { committed: false, error: readError instanceof Error ? readError : new Error(String(readError)) }
+		}
 		// Captured before the rows go: obligations toward this rundown's segments
 		// become unsatisfiable the moment the delete commits, and the segments
 		// themselves are no longer there to identify them afterward.
@@ -599,6 +606,7 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 			}
 		}
 
+		if (!deleteError) clearRundownRepublishPending(payload.id)
 		if (!deleteError && segmentRows.length) {
 			// Regardless of the Core outcome: no segment in this rundown can ever
 			// publish again, so the sources they held back must be released and woken.
