@@ -172,7 +172,7 @@ export function moveWouldCreateDependencyCycle(sourceSegmentId: string, destinat
 // sequence bound, everything toward it is covered — used where publication is
 // vacuous (unsynced rundown). Returns the sources fully released, so their
 // rundowns can be woken even when they are not the publishing rundown.
-function clearDependenciesFor(publishedSegmentId: string, seqAtPreparation?: number): string[] {
+export function clearDependenciesFor(publishedSegmentId: string, seqAtPreparation?: number): string[] {
 	const released: string[] = []
 	for (const [source, destinations] of [...segmentPublishDependencies]) {
 		for (const [destination, seq] of [...destinations]) {
@@ -255,6 +255,9 @@ export async function wakeReleasedSources(released: string[]): Promise<void> {
 			}
 		} catch (error) {
 			console.error('Deferred rundown republish failed', rundownId, error)
+			// Not delivered — stay pending so the next wake retries instead of the
+			// rundown metadata going stale until an unrelated successful publish.
+			pendingRundownRepublish.add(rundownId)
 		}
 	}
 }
@@ -325,7 +328,19 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 			} else {
 				// Confirmed missing, floated, or re-homed under another rundown — Core
 				// should not carry it here. Never send its content across rundowns.
-				await enqueueCoreSend(() => coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId))
+				const deleteSent = await enqueueCoreSend(async () => {
+					// Destruction is revalidated at execution time: a replacement segment
+					// created under the same id while this retry waited must not be
+					// deleted — it belongs to a new lifecycle.
+					const now = probeSegmentRaw(segmentId)
+					if (now.state === 'ok' && now.segment.rundownId === rundownId && !now.segment.float) return false
+					await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
+					return true
+				})
+				if (!deleteSent) {
+					markSegmentStale(rundownId, segmentId)
+					continue
+				}
 				// A destination that no longer publishes can never satisfy obligations
 				// toward it — the story it owed is gone or intentionally off air, so
 				// the sources it held back may publish again.
@@ -1053,9 +1068,10 @@ async function handleCreateSegment(payload: MutationSegmentCreate) {
 			const { result: rundown } = await rundownMutations.read({ id: result.rundownId })
 			if (rundown && !Array.isArray(rundown) && rundown.sync) {
 				try {
-					await coreHandler.core.coreMethods.dataSegmentCreate(
-						result.rundownId,
-						await mutateSegment(result)
+					// Serialized like every other write — a create must not overtake a
+					// queued delete retry for the same identity.
+					await enqueueCoreSend(async () =>
+						coreHandler.core.coreMethods.dataSegmentCreate(result.rundownId, await mutateSegment(result))
 					)
 				} catch (error) {
 					console.error(error)

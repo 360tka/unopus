@@ -566,6 +566,10 @@ export const mutations = {
 				try {
 					const { error: cleanupError } = await mutations.delete({ id: addNewPart.result!.id })
 					if (cleanupError) console.error('Failed to clean up incomplete moved part', cleanupError)
+					// A projection overlapping the move may already have published the
+					// tentative copy. The rollback removes it locally but cannot unpublish
+					// — mark the destination so recovery reconciles whatever Core saw.
+					markSegmentStale(addNewPart.result!.rundownId, addNewPart.result!.segmentId)
 				} catch (cleanupError) {
 					console.error('Failed to clean up incomplete moved part', cleanupError)
 				}
@@ -1175,9 +1179,10 @@ async function handlePartMove(payload: MutationPartMove) {
 				if (destinationPublished) {
 					try {
 						const sourcePublished = await sendSegmentDiffToCore(sourceSegment, sourceSegment)
-						if (!sourcePublished) {
+						if (!sourcePublished && segmentPublishIsDeferred(sourceSegment.id)) {
 							// Deferred behind another in-flight move — not a failure, but
 							// not converged either: same operator warning, retry preserved.
+							// A floated or otherwise nothing-owed source stays silent.
 							markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
 							sendError = sendError ?? new Error('Source segment publish deferred behind an earlier move')
 						}

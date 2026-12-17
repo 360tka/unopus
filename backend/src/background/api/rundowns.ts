@@ -15,6 +15,7 @@ import { v4 as uuid } from 'uuid'
 import { enqueueCoreSend } from './coreWriteQueue'
 import {
 	rundownPublishMustDefer,
+	clearDependenciesFor,
 	clearDependenciesForRundown,
 	markRundownRepublishPending,
 	currentDependencySeq,
@@ -546,6 +547,12 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 async function handleDeleteRundown(payload: MutationRundownDelete) {
 	{
 		const { result: document } = await mutations.read({ id: payload.id })
+		// Captured before the rows go: obligations toward this rundown's segments
+		// become unsatisfiable the moment the delete commits, and the segments
+		// themselves are no longer there to identify them afterward.
+		const segmentRows = document && 'id' in document
+			? (db.prepare('SELECT id FROM segments WHERE rundownId = ?').all(payload.id) as { id: string }[])
+			: []
 		const { error: deleteError } = await mutations.delete(payload)
 
 		let coreError: unknown | Error | undefined
@@ -556,6 +563,13 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 				console.error(error)
 				coreError = error
 			}
+		}
+
+		if (!deleteError && segmentRows.length) {
+			// Regardless of the Core outcome: no segment in this rundown can ever
+			// publish again, so the sources they held back must be released and woken.
+			const released = segmentRows.flatMap((row) => clearDependenciesFor(row.id))
+			if (released.length) await wakeReleasedSources([...new Set(released)])
 		}
 
 		// `committed` tracks the database delete only: once the rows are gone the
