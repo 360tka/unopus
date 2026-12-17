@@ -12,6 +12,16 @@ import {
 } from '../interfaces'
 import { db } from '../db'
 import { v4 as uuid } from 'uuid'
+import { enqueueCoreSend } from './coreWriteQueue'
+import {
+	rundownPublishMustDefer,
+	clearDependenciesFor,
+	clearDependenciesForRundown,
+	markRundownRepublishPending,
+	clearRundownRepublishPending,
+	currentDependencySeq,
+	wakeReleasedSources
+} from './segments'
 import { coreHandler } from '../coreHandler'
 import { getMutatedSegmentsFromRundown } from './segments'
 import { mutations as partMutations } from './parts'
@@ -45,15 +55,75 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 
 	if (wasSynced && !willSync) {
 		// The rundown was synced, but now it should NOT be synced (so we delete it from core)
-		return coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id)
+		// Obligations registered after this point belong to a newer lifecycle and
+		// must survive this retirement.
+		const seqAtPreparation = currentDependencySeq()
+		let deleteResult
+		try {
+			deleteResult = await enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(oldDocument.id))
+		} finally {
+			// A destination in this rundown can never publish now — obligations toward
+			// it are unsatisfiable regardless of whether the Core delete landed, and
+			// the sources they hold must not stay blocked waiting for a publish that
+			// will never come.
+			const released = clearDependenciesForRundown(oldDocument.id, seqAtPreparation)
+			if (released.length) await wakeReleasedSources(released)
+		}
+		return deleteResult
 	} else if (!wasSynced && willSync) {
 		// The rundown was not synced, but now it should be synced (so we create it in core)
-		const result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
-		return result
+		// The payload is built inside the queued task — execution-time truth.
+		const released = await enqueueCoreSend(async () => {
+			if (rundownPublishMustDefer(newDocument.id)) {
+				// A source segment in this rundown is waiting on a destination elsewhere —
+				// publishing now would omit the moved story from air entirely.
+				markRundownRepublishPending(newDocument.id)
+				return { result: undefined, released: [] as string[] }
+			}
+			const seqAtPreparation = currentDependencySeq()
+			let result
+			try {
+				result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
+			} catch (error) {
+				// Saved locally but never delivered — stay pending so the next wake
+				// republishes instead of the rundown existing only on one side.
+				markRundownRepublishPending(newDocument.id)
+				throw error
+			}
+			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
+		})
+		// The wake enqueues its own work — awaiting it inside the task would deadlock
+		// the chain behind itself. It runs only after this task has left the queue.
+		if (released.released.length) await wakeReleasedSources(released.released)
+		return released.result
 	} else if (wasSynced && willSync) {
 		// The rundown was synced and still should be synced (so we send an update to core)
-		const result = await coreHandler.core.coreMethods.dataRundownUpdate(await mutateRundown(newDocument))
-		return result
+		const released = await enqueueCoreSend(async () => {
+			if (rundownPublishMustDefer(newDocument.id)) {
+				markRundownRepublishPending(newDocument.id)
+				return { result: undefined, released: [] as string[] }
+			}
+			const seqAtPreparation = currentDependencySeq()
+			const mutated = await mutateRundown(newDocument)
+			let result
+			try {
+				result = await coreHandler.core.coreMethods.dataRundownUpdate(mutated)
+			} catch (updateError) {
+				// Core rejects updates for rundowns it never received — a first sync
+				// deferred behind a move dependency wakes into exactly this path, and
+				// without the fallback it would fail forever. Mirrors the segment-level
+				// update/create pattern.
+				try {
+					result = await coreHandler.core.coreMethods.dataRundownCreate(mutated)
+				} catch {
+					markRundownRepublishPending(newDocument.id)
+					throw updateError
+				}
+			}
+			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
+		})
+		if (released.released.length) await wakeReleasedSources(released.released)
+		return released.result
 	}
 }
 
@@ -111,6 +181,7 @@ export const mutations = {
 
 			if (rundownReadError || !sourceRundown) returnedError = rundownReadError
 			else {
+				let createdCopyId: string | undefined
 				try {
 					if (payload.targetDate !== undefined && !isValidYyyyMmDd(payload.targetDate)) {
 						throw new Error(`Invalid targetDate "${payload.targetDate}"`)
@@ -176,6 +247,7 @@ export const mutations = {
 						console.error(createError)
 						throw new Error('Could not create new Rundown while copying.')
 					}
+					createdCopyId = newRundown.id
 					const copiedSegments = await segmentsMutations.cloneFromRundownToRundown({
 						fromRundownId: sourceRundown.id,
 						toRundownId: newRundown.id
@@ -208,6 +280,17 @@ export const mutations = {
 								: undefined
 				} catch (e) {
 					returnedError = e
+				}
+
+				if (returnedError && createdCopyId) {
+					// A read or clone failure mid-copy must not leave a partial copy
+					// behind — the operator was told it failed. Best-effort: the
+					// rundown delete cascades to every copied segment, part, piece.
+					try {
+						await mutations.delete({ id: createdCopyId })
+					} catch (cleanupError) {
+						console.error('Failed to roll back partial rundown copy', cleanupError)
+					}
 				}
 			}
 			return { result: !returnedError ? result : undefined, error: returnedError }
@@ -466,7 +549,7 @@ async function handleCreateRundown(payload: MutationRundownCreate) {
 
 		if (result && result.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(result))
+				await enqueueCoreSend(async () => coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(result)))
 			} catch (error) {
 				console.error(error)
 				returnedError = error
@@ -508,17 +591,51 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 }
 async function handleDeleteRundown(payload: MutationRundownDelete) {
 	{
-		const { result: document } = await mutations.read({ id: payload.id })
+		const { result: document, error: readError } = await mutations.read({ id: payload.id })
+		// Without the document there is no sync state, no captured segment list, no
+		// obligation cleanup — committing the delete now would strand obligations
+		// and skip Core removal silently. Refuse; the operator can retry.
+		if (!document && readError) {
+			return { committed: false, error: readError instanceof Error ? readError : new Error(String(readError)) }
+		}
+		// Captured before the rows go: obligations toward this rundown's segments
+		// become unsatisfiable the moment the delete commits, and the segments
+		// themselves are no longer there to identify them afterward.
+		let segmentRows: { id: string }[] = []
+		if (document && 'id' in document) {
+			try {
+				segmentRows = db.prepare('SELECT id FROM segments WHERE rundownId = ?').all(payload.id) as {
+					id: string
+				}[]
+			} catch (error) {
+				// Without the segment list the obligation cleanup cannot run — the
+				// delete must not proceed half-protected. Report it in the shape the
+				// socket listener acknowledges.
+				console.error(error)
+				return { committed: false, error: error instanceof Error ? error : new Error(String(error)) }
+			}
+		}
+		// Captured before the rows go: registrations arriving after this point can
+		// only belong to a recreated lifecycle and must survive the cleanup.
+		const seqAtPreparation = currentDependencySeq()
 		const { error: deleteError } = await mutations.delete(payload)
 
 		let coreError: unknown | Error | undefined
 		if (document && 'id' in document && !deleteError && document.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataRundownDelete(document.id)
+				await enqueueCoreSend(() => coreHandler.core.coreMethods.dataRundownDelete(document.id))
 			} catch (error) {
 				console.error(error)
 				coreError = error
 			}
+		}
+
+		if (!deleteError) clearRundownRepublishPending(payload.id)
+		if (!deleteError && segmentRows.length) {
+			// Regardless of the Core outcome: no segment in this rundown can ever
+			// publish again, so the sources they held back must be released and woken.
+			const released = segmentRows.flatMap((row) => clearDependenciesFor(row.id, seqAtPreparation))
+			if (released.length) await wakeReleasedSources([...new Set(released)])
 		}
 
 		// `committed` tracks the database delete only: once the rows are gone the

@@ -59,24 +59,58 @@ export const addNewPart = createAppAsyncThunk(
 )
 export const copyPart = createAppAsyncThunk(
 	'pieces/copyPart',
-	async (payload: MutationPartCopy, { dispatch }) => {
-		const partResult = await ipcAPI.copyPart(payload)
-		dispatch(pushPart(partResult))
-		await dispatch(loadPieces({ rundownId: payload.rundownId }))
+	async (payload: MutationPartCopy, { dispatch, getState }) => {
+		const partResult = (await ipcAPI.copyPart(payload)) as Part | { error?: string } | undefined
+		// Same contract as move: the socket sends `{ error }` when the copy was
+		// refused or rolled back — never insert that into the store as a part.
+		if (!partResult || typeof (partResult as Part).id !== 'string') {
+			// Pieces may have been cloned before a later copy step failed — reload
+			// both so the store reflects SQLite truth either way. But only while this
+			// rundown is still the active one: reloading after the user navigated away
+			// would hijack the shared slices back to the abandoned rundown.
+			if (getState().parts.rundownId === payload.rundownId) {
+				await dispatch(loadParts({ rundownId: payload.rundownId }))
+				if (getState().pieces.rundownId === payload.rundownId) {
+					await dispatch(loadPieces({ rundownId: payload.rundownId }))
+				}
+			}
+			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part copy failed')
+		}
+		const copiedPart = partResult as Part
+		// The copy committed — but inserting it into the store only makes sense
+		// while its rundown is still the active one.
+		if (getState().parts.rundownId === payload.rundownId) {
+			dispatch(pushPart(copiedPart))
+			if (getState().pieces.rundownId === payload.rundownId) {
+				await dispatch(loadPieces({ rundownId: payload.rundownId }))
+			}
+		}
 
-		return partResult
+		return copiedPart
 	}
 )
 export const movePart = createAppAsyncThunk(
 	'parts/movePart',
-	async (payload: MutationPartMove, { dispatch }) => {
-		const partResult = await ipcAPI.movePart(payload)
+	async (payload: MutationPartMove, { dispatch, getState }) => {
+		const partResult = (await ipcAPI.movePart(payload)) as Part | { error?: string } | undefined
 
-		//update parts and pieces
-		await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
-		await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
+		//update parts and pieces — even on failure: a move can be committed locally
+		//yet reported as failed (e.g. Core delivery), so the sidebar must reflect SQLite.
+		//Guarded like copy: a reload after navigation would hijack the active slices.
+		if (getState().parts.rundownId === payload.sourcePart.rundownId) {
+			await dispatch(loadParts({ rundownId: payload.sourcePart.rundownId }))
+			if (getState().pieces.rundownId === payload.sourcePart.rundownId) {
+				await dispatch(loadPieces({ rundownId: payload.sourcePart.rundownId }))
+			}
+		}
 
-		return partResult
+		// The socket sends `{ error }` when the move was refused or rolled back — only a
+		// committed destination part may drive navigation.
+		if (!partResult || typeof (partResult as Part).id !== 'string') {
+			throw new Error((partResult as { error?: string } | undefined)?.error || 'Part move failed')
+		}
+
+		return partResult as Part
 	}
 )
 export const updatePart = createAppAsyncThunk(
@@ -101,6 +135,7 @@ export const removePart = createAppAsyncThunk(
 
 interface PartsState {
 	rundownId: string | null
+	loadRequestId: string | null
 	parts: Part[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -110,6 +145,9 @@ export const loadParts = createAppAsyncThunk(
 	'parts/loadParts',
 	async (payload: LoadPartsPayload) => {
 		const parts = await ipcAPI.getParts(payload.rundownId)
+		// Socket error responses serialize as plain objects — never let one into
+		// the store as if it were the part list.
+		if (!Array.isArray(parts)) throw new Error('Loading parts failed')
 		return {
 			rundownId: payload.rundownId,
 			parts
@@ -121,6 +159,7 @@ const partsSlice = createSlice({
 	name: 'parts',
 	initialState: {
 		rundownId: null,
+		loadRequestId: null,
 		parts: [],
 		status: 'idle',
 		error: null
@@ -137,21 +176,28 @@ const partsSlice = createSlice({
 	},
 	extraReducers(builder) {
 		builder
-			.addCase(loadParts.pending, (state) => {
+			.addCase(loadParts.pending, (state, action) => {
 				state.status = 'pending'
-				state.rundownId = null
+				state.loadRequestId = action.meta.requestId
+				// Keep the requested rundown id through pending/rejected — the route
+				// effect keys on it, and nulling it re-dispatches the load in a loop.
+				state.rundownId = action.meta.arg.rundownId
 				state.parts = []
 				state.error = null
 			})
 			.addCase(loadParts.fulfilled, (state, action) => {
+				// A late settlement for a rundown the user has already left must not
+				// overwrite the rows of the one now loaded.
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'succeeded'
 				state.rundownId = action.payload.rundownId
 				state.parts = action.payload.parts
 				state.error = null
 			})
 			.addCase(loadParts.rejected, (state, action) => {
+				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
 				state.status = 'failed'
-				state.rundownId = null
+				state.rundownId = action.meta.arg.rundownId
 				state.parts = []
 				state.error = action.error.message ?? 'Unknown Error'
 			})
@@ -172,12 +218,14 @@ const partsSlice = createSlice({
 				}
 			})
 			.addCase(reorderParts.fulfilled, (state, action) => {
-				state.status = 'succeeded'
-				state.rundownId = action.meta.arg.element.rundownId
+				// A reorder acknowledgement carries rows only — status, rundownId, and
+				// error belong to loadParts, so a failed full load stays eligible for
+				// retry. Rows merge only when the acknowledgement belongs to the
+				// rundown this slice currently holds.
+				if (state.rundownId !== action.meta.arg.element.rundownId) return
 				state.parts = state.parts.map(
 					(part) => action.payload.find((newPart) => newPart.id === part.id) ?? part
 				)
-				state.error = null
 			})
 			.addCase(removePart.fulfilled, (state, action) => {
 				const index = state.parts.findIndex((part) => part.id === action.payload.id)

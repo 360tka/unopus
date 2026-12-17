@@ -27,7 +27,17 @@ import { v4 as uuid } from 'uuid'
 import { coreHandler } from '../coreHandler'
 import { getMutatedPiecesFromPart } from './pieces'
 import { mutations as rundownMutations } from './rundowns'
-import { mutations as segmentsMutations, sendSegmentDiffToCore } from './segments'
+import { enqueueCoreSend } from './coreWriteQueue'
+import {
+	mutations as segmentsMutations,
+	sendSegmentDiffToCore,
+	markSegmentStale,
+	deferSegmentUntilPublished,
+	moveWouldCreateDependencyCycle,
+	releaseDependencyObligation,
+	segmentPublishIsDeferred,
+	wakeReleasedSources
+} from './segments'
 import { spliceReorder } from '../util'
 import { mutations as piecesMutations } from './pieces'
 import { Server, Socket } from 'socket.io'
@@ -49,7 +59,11 @@ function partExcludedFromSofie(part: Part): boolean {
 	return Boolean(part.float || part.skip)
 }
 
-type PartMutationOptions = { editorScriptCps?: number | null }
+type PartMutationOptions = {
+	editorScriptCps?: number | null
+	/** Relocation only: the part document arrives with its saved timing — never recalculate it. */
+	skipDurationSync?: boolean
+}
 
 async function mutatePart(part: Part): Promise<MutatedPart> {
 	const { result: partTypeManifests } = await typeManifestMutations.read({
@@ -166,21 +180,44 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 
 	const wasExcluded = partExcludedFromSofie(oldPart)
 	const isExcluded = partExcludedFromSofie(newPart)
+	// Serialized with every other Core write; the payload is built inside the
+	// queued task so it carries the committed truth at execution time, not at
+	// call time — a full-segment replay can never overwrite this with older state.
+	// Fire-and-forget per historical behavior, but failures are observed: a
+	// rejected write marks the owning segment stale so recovery republishes the
+	// full state, and the rejection never floats unhandled.
+	const observeFailure = (promise: Promise<unknown>) =>
+		promise.catch((error) => {
+			console.error('Part write to Core failed — segment marked for recovery', error)
+			markSegmentStale(newPart.rundownId, newPart.segmentId)
+		})
+	// Publication payloads are built from state re-read inside the queued task:
+	// a captured row can be stale by the time the write executes, and a part
+	// deleted or excluded while the write queued must not be recreated in Core.
+	const publishCurrentPart = async () => {
+		const { result: current, error: readError } = await mutations.readOne(newPart.id)
+		// readOne errors both when the row is gone and when the read itself fails.
+		// A missing row after a committed edit means the part was deleted — quiet
+		// no-op. Anything else proves nothing, so it must surface: observeFailure
+		// marks the segment stale and recovery republishes the truth.
+		if (!current) {
+			if (readError && !/not found/i.test(readError.message)) throw readError
+			return
+		}
+		if (current.float || current.skip) return
+		await coreHandler.core.coreMethods.dataPartUpdate(current.rundownId, current.segmentId, await mutatePart(current))
+	}
 	if (wasExcluded && !isExcluded) {
 		// Restored from float/skip — push a fresh update into Sofie.
-		coreHandler.core.coreMethods.dataPartUpdate(
-			newPart.rundownId,
-			newPart.segmentId,
-			await mutatePart(newPart)
-		)
+		void observeFailure(enqueueCoreSend(publishCurrentPart))
 	} else if (!wasExcluded && isExcluded) {
-		coreHandler.core.coreMethods.dataPartDelete(newPart.rundownId, newPart.segmentId, newPart.id)
-	} else if (!wasExcluded && !isExcluded) {
-		coreHandler.core.coreMethods.dataPartUpdate(
-			newPart.rundownId,
-			newPart.segmentId,
-			await mutatePart(newPart)
+		void observeFailure(
+			enqueueCoreSend(() =>
+				coreHandler.core.coreMethods.dataPartDelete(newPart.rundownId, newPart.segmentId, newPart.id)
+			)
 		)
+	} else if (!wasExcluded && !isExcluded) {
+		void observeFailure(enqueueCoreSend(publishCurrentPart))
 	}
 }
 
@@ -305,13 +342,15 @@ export const mutations = {
 				}
 			}
 
-			try {
-				await syncStoryDurationsForPart(part.id, {
-					editorScriptCps: options?.editorScriptCps
-				})
-			} catch (error) {
-				console.error('Failed to sync story durations for new part', part.id, error)
-				return { error: error instanceof Error ? error : new Error(String(error)) }
+			if (!options?.skipDurationSync) {
+				try {
+					await syncStoryDurationsForPart(part.id, {
+						editorScriptCps: options?.editorScriptCps
+					})
+				} catch (error) {
+					console.error('Failed to sync story durations for new part', part.id, error)
+					return { error: error instanceof Error ? error : new Error(String(error)) }
+				}
 			}
 
 			const { result: syncedPart } = await this.readOne(part.id)
@@ -370,7 +409,8 @@ export const mutations = {
 							rundownId: targetRundownId,
 							segmentId: targetSegmentId,
 							name: `${sourcePart.name}${!payload.preserveName ? ' Copy' : ''}`,
-							id: undefined
+							id: undefined,
+							presetPieces: []
 						},
 						options
 					)
@@ -385,7 +425,24 @@ export const mutations = {
 					})
 
 					if (copiedPieces.error) {
-						throw new Error('Copying the pieces into the part failed')
+						// The destination is already committed — remove it rather than
+						// leave a piece-less copy behind; retrying then starts clean.
+						// The original error always wins, but a failed cleanup must be visible.
+						const originalError = copiedPieces.error
+						console.error(originalError)
+						try {
+							const { error: cleanupError } = await mutations.delete({ id: newPart.id })
+							if (cleanupError) {
+								console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
+							}
+							// A projection overlapping the copy may already have published
+							// the partial destination — recovery must reconcile whatever
+							// Core saw, same as the move rollback.
+							markSegmentStale(newPart.rundownId, newPart.segmentId)
+						} catch (cleanupError) {
+							console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
+						}
+						throw originalError
 					}
 
 					try {
@@ -463,7 +520,8 @@ export const mutations = {
 	async move(
 		sourcePart: Part,
 		targetPart: Part,
-		targetIndex: number
+		targetIndex: number,
+		sourceRevision: { partDocument: string; pieceDocuments: string[] }
 	): Promise<{ result?: Part; error?: Error }> {
 		try {
 			const { result: targetPartsResult } = await mutations.read({
@@ -499,21 +557,72 @@ export const mutations = {
 				duration: sourcePart.duration,
 				durationMode: sourcePart.durationMode,
 				id: uuid(),
-				payload: {}
-			})
+				// Preserve saved custom payload fields — create still normalizes the
+				// ingest type on top, and an empty source payload behaves as before.
+				payload: { ...(sourcePart.payload ?? {}) },
+				presetPieces: []
+			},
+			{ skipDurationSync: true })
 
 			if (!addNewPart.result) {
 				throw new Error('Could not create new part while cloning.')
 			}
 
-			await piecesMutations.cloneFromPartToPart({
+			const cloneResult = await piecesMutations.cloneFromPartToPart({
 				fromPartId: sourcePart.id,
 				toPartId: addNewPart.result.id
 			})
 
-			await mutations.delete({ id: sourcePart.id })
+			// Never delete the source when the move could not complete — best-effort
+			// cleanup of the piece-less (or partially filled) new part instead.
+			const cleanupNewPart = async () => {
+				try {
+					const { error: cleanupError } = await mutations.delete({ id: addNewPart.result!.id })
+					if (cleanupError) console.error('Failed to clean up incomplete moved part', cleanupError)
+					// A projection overlapping the move may already have published the
+					// tentative copy. The rollback removes it locally but cannot unpublish
+					// — mark the destination so recovery reconciles whatever Core saw.
+					markSegmentStale(addNewPart.result!.rundownId, addNewPart.result!.segmentId)
+				} catch (cleanupError) {
+					console.error('Failed to clean up incomplete moved part', cleanupError)
+				}
+			}
 
-			return mutations.readOne(addNewPart.result.id)
+			if (cloneResult.error) {
+				console.error(cloneResult.error)
+				await cleanupNewPart()
+				throw new Error('Copying the pieces into the moved part failed')
+			}
+
+			// No duration resync here: move is a pure relocation. The cloned pieces
+			// carry the exact timing the saving editor left behind — recalculating
+			// at the moving editor's reading rate could overwrite it, and the edit
+			// path already maintains the script-timing invariant on every edit.
+			// Atomic cutover: validate the complete saved revision (part and pieces)
+			// and delete the source in one uninterruptible step. A concurrent save at
+			// any point during relocation conflicts — refusing is safe because the
+			// destination is rolled back and the editor reloads local truth.
+			const { error: deleteError, conflict } = await mutations.deleteIfRevisionUnchanged({
+				id: sourcePart.id,
+				expectedPartDocument: sourceRevision.partDocument,
+				expectedPieceDocuments: sourceRevision.pieceDocuments
+			})
+			if (conflict) {
+				await cleanupNewPart()
+				throw new Error('The source part was edited while moving — please retry')
+			}
+			if (deleteError) {
+				// The source survived — roll back the destination copy so exactly one
+				// copy of the story remains, and report the move as refused.
+				console.error(deleteError)
+				await cleanupNewPart()
+				throw deleteError
+			}
+
+			// Return the part captured at creation — the cutover already committed.
+			// Re-reading here could fail operationally and misreport a committed move
+			// as refused, inviting a retry that duplicates the story.
+			return { result: addNewPart.result }
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
@@ -699,6 +808,59 @@ export const mutations = {
 			return { error: e as Error }
 		}
 	},
+	// Validate the source revision (part + pieces) and delete it atomically.
+	// node:sqlite is synchronous, so a single await-free function cannot
+	// interleave with another writer — the revision check and the delete are
+	// effectively one atomic step. Full-document comparison covers name, timing,
+	// and every piece, not just selected fields.
+	async deleteIfRevisionUnchanged(payload: {
+		id: string
+		expectedPartDocument: string
+		expectedPieceDocuments: string[]
+	}): Promise<{ error?: Error; conflict?: boolean }> {
+		try {
+			db.exec('BEGIN TRANSACTION')
+			try {
+				// Raw-text comparison: both sides are the stored document strings, so
+				// serialization order or formatting can never cause a false conflict.
+				const partRow = db.prepare('SELECT document FROM parts WHERE id = ?').get(payload.id) as
+					| { document: string }
+					| undefined
+				const partUnchanged = partRow && partRow.document === payload.expectedPartDocument
+
+				// Both lists are captured with the same ORDER BY id query — already in
+				// a deterministic id order, so element-wise comparison needs no sort.
+				const pieceRows = db
+					.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
+					.all(payload.id) as { document: string }[]
+				const currentPieces = pieceRows.map((row) => row.document)
+				const expectedPieces = payload.expectedPieceDocuments
+				const piecesUnchanged =
+					currentPieces.length === expectedPieces.length &&
+					currentPieces.every((document, index) => document === expectedPieces[index])
+
+				if (!partUnchanged || !piecesUnchanged) {
+					db.exec('ROLLBACK')
+					return { conflict: true }
+				}
+
+				db.prepare('DELETE FROM pieces WHERE partId = ?').run(payload.id)
+				db.prepare('DELETE FROM parts WHERE id = ?').run(payload.id)
+				db.exec('COMMIT')
+				return {}
+			} catch (transactionError) {
+				try {
+					db.exec('ROLLBACK')
+				} catch {
+					// ignore rollback errors when no transaction is open
+				}
+				throw transactionError
+			}
+		} catch (e) {
+			console.error(e)
+			return { error: e as Error }
+		}
+	},
 	async delete(payload: MutationPartDelete): Promise<{ error?: Error }> {
 		try {
 			db.exec('BEGIN TRANSACTION')
@@ -711,6 +873,11 @@ export const mutations = {
 			return {}
 		} catch (e) {
 			console.error(e)
+			try {
+				db.exec('ROLLBACK')
+			} catch {
+				// ignore rollback errors when no transaction is open
+			}
 			return { error: e as Error }
 		}
 	}
@@ -748,13 +915,25 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 						action: 'update',
 						pieces: result?.pieces
 					})
-					callback(result?.part || error)
+					// Same contract as move: a raw Error JSON-serializes to `{}`, which the
+					// editor cannot tell apart from a copied Part.
+					callback(
+						result?.part ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part copy failed'),
+						}
+					)
 				}
 				break
 			case IpcOperationType.Move:
 				{
 					const { result, error } = await handlePartMove(payload)
-					callback(result || error)
+					// Errors must reach the editor in a distinguishable shape — a raw Error
+					// JSON-serializes to `{}`, which the editor cannot tell apart from a Part.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part move failed'),
+						}
+					)
 				}
 				break
 			case IpcOperationType.Read:
@@ -809,15 +988,18 @@ async function handlePartCreate(payload: MutationPartCreate, io?: Server, editor
 			const { result: rundown } = await rundownMutations.read({ id: result.rundownId })
 			if (rundown && !Array.isArray(rundown) && rundown.sync) {
 				try {
-					const { result: syncedPart } = await mutations.readOne(result.id)
-					const partForExport = syncedPart ?? result
-					await coreHandler.core.coreMethods.dataPartCreate(
-						result.rundownId,
-						result.segmentId,
-						await mutatePart(partForExport)
-					)
+					await enqueueCoreSend(async () => {
+						const { result: syncedPart } = await mutations.readOne(result.id)
+						const partForExport = syncedPart ?? result
+						await coreHandler.core.coreMethods.dataPartCreate(
+							result.rundownId,
+							result.segmentId,
+							await mutatePart(partForExport)
+						)
+					})
 				} catch (error) {
 					console.error(error)
+					markSegmentStale(result.rundownId, result.segmentId)
 					returnedError = error
 				}
 			}
@@ -840,7 +1022,17 @@ async function handleCopyPart(payload: MutationPartCopy, editor?: SessionUser) {
 			const { result: targetSegment } = await segmentsMutations.readOne(result.part.segmentId)
 
 			if (targetSegment) {
-				await sendSegmentDiffToCore(targetSegment, targetSegment)
+				const published = await sendSegmentDiffToCore(targetSegment, targetSegment)
+				if (!published && segmentPublishIsDeferred(targetSegment.id)) {
+					// The copy is committed locally and queued behind a move dependency —
+					// not a failure, but air state lags: warn without un-committing.
+					// An intentional no-op (floated segment) stays silent.
+					result.part = {
+						...result.part,
+						coreSyncWarning:
+							'Part copied, but publishing to Sofie Core is deferred behind an earlier move — the on-air rundown may be out of date until the next successful sync.',
+					} as typeof result.part
+				}
 			} else throw new Error('Cannot find the target segment to send to Core while copying part.')
 		} catch (error) {
 			console.error(error)
@@ -902,27 +1094,157 @@ async function handlePartMove(payload: MutationPartMove) {
 
 	try {
 		const { sourcePart, targetPart, targetIndex } = payload
-		const { result: document, error: sourceError } = await mutations.readOne(sourcePart.id)
-		if (sourceError) throw sourceError
+		// Read the source atomically — node:sqlite is synchronous, so this one
+		// await-free block cannot interleave with another writer. The parsed
+		// document the destination is built from and the raw revision the cutover
+		// validates against are therefore the same saved version; any save after
+		// this instant conflicts at cutover and the move is refused.
+		const sourceRevision = (() => {
+			const row = db.prepare('SELECT * FROM parts WHERE id = ? LIMIT 1').get(sourcePart.id) as DBPart | undefined
+			if (!row) return undefined
+			const pieceRows = db
+				.prepare('SELECT document FROM pieces WHERE partId = ? ORDER BY id')
+				.all(sourcePart.id) as { document: string }[]
+			return {
+				document: {
+					...JSON.parse(row.document),
+					id: row.id,
+					playlistId: row.playlistId,
+					rundownId: row.rundownId,
+					segmentId: row.segmentId
+				} as Part,
+				partDocument: row.document,
+				pieceDocuments: pieceRows.map((pieceRow) => pieceRow.document)
+			}
+		})()
+		if (!sourceRevision) throw new Error(`Part with id ${sourcePart.id} not found`)
+		const document = sourceRevision.document
 		const { result: target, error: targetError } = await mutations.readOne(targetPart.id)
 		if (targetError) throw targetError
 
 		if (document && target) {
-			const { result, error } = await mutations.move(sourcePart, targetPart, targetIndex)
-			if (error) throw error
+			let { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
+			let { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
 
-			const { result: sourceSegment } = await segmentsMutations.readOne(document.segmentId)
-			const { result: targetSegment } = await segmentsMutations.readOne(target.segmentId)
+			// A move whose destination is itself waiting on this source would close a
+			// dependency cycle — a swap mid-outage has no publish order that keeps
+			// both stories on air. Refuse before committing; the operator retries
+			// once recovery has published the first move.
+			// Gated on the same condition as registration below: a move into a floated
+			// destination never registers a dependency, so no cycle can exist either —
+			// rejecting it would be a false positive.
+			if (
+				sourceSegment &&
+				targetSegment &&
+				sourceSegment.id !== targetSegment.id &&
+				!targetSegment.float &&
+				moveWouldCreateDependencyCycle(document.segmentId, target.segmentId)
+			) {
+				throw new Error('Cannot move here while the rundown is resynchronizing — please retry shortly')
+			}
+			// The dependency is registered BEFORE the local commit: a projection of
+			// the source that runs in the commit/registration gap could otherwise
+			// omit the story before the destination publishes. If the move fails or
+			// conflicts, exactly this registration is rolled back. A floated
+			// destination never publishes — but it also never carries the story on
+			// air, so retiring the source needs no protection there.
+			const crossSegment =
+				sourceSegment && targetSegment && sourceSegment.id !== targetSegment.id && !targetSegment.float
+			const dependencySeq = crossSegment
+				? deferSegmentUntilPublished(sourceSegment!.id, targetSegment!.id, sourceSegment!.rundownId)
+				: 0
+			// Relocate from the authoritative saved rows — the client drag payload is a
+			// snapshot that can be stale (another editor may have saved timing since).
+			const { result, error } = await mutations.move(document, target, targetIndex, {
+				partDocument: sourceRevision.partDocument,
+				pieceDocuments: sourceRevision.pieceDocuments
+			})
+			if (error) {
+				if (dependencySeq && releaseDependencyObligation(sourceSegment!.id, targetSegment!.id, dependencySeq)) {
+					// The rolled-back obligation was the source's last: anything it held
+					// back can publish now instead of waiting for unrelated activity.
+					// Fire-and-forget — the wake is itself recovery, a later edit
+					// retries it if this one fails.
+					void wakeReleasedSources([sourceSegment!.id]).catch((wakeError) => {
+						console.error('Failed to wake source after move rollback', wakeError)
+					})
+				}
+				throw error
+			}
+
+			// The move is committed in SQLite at this point — keep the result even if a
+			// Core segment update below fails, so the editor navigates to the real
+			// destination instead of treating the relocated part as refused.
+			returnedResult = result
 
 			if (result && sourceSegment && targetSegment) {
-				await sendSegmentDiffToCore(sourceSegment, sourceSegment)
-				await sendSegmentDiffToCore(targetSegment, targetSegment)
+				// Publish the latest segment state, not what was read before the move —
+				// a concurrent rename/rank change or float toggle during the move must
+				// not be overwritten by stale captured metadata.
+				const { result: liveSourceSegment } = await segmentsMutations.readOne(document.segmentId)
+				const { result: liveTargetSegment } = await segmentsMutations.readOne(target.segmentId)
+				if (liveSourceSegment) sourceSegment = liveSourceSegment
+				if (liveTargetSegment) targetSegment = liveTargetSegment
+
+				// Destination first: if the second send fails, Core keeps the story in
+				// both segments — a visible duplicate the operator can resolve — rather
+				// than silently absent from air.
+				let sendError: unknown
+				let destinationPublished = false
+				if (targetSegment.float) {
+					// A floated destination intentionally carries nothing on air — the
+					// story is benched, not failed. Nothing is owed, so the source can
+					// retire immediately; this is not a deferral.
+					destinationPublished = true
+				} else {
+					try {
+						destinationPublished = await sendSegmentDiffToCore(targetSegment, targetSegment)
+					} catch (error) {
+						sendError = error
+					}
+				}
+				if (destinationPublished) {
+					try {
+						const sourcePublished = await sendSegmentDiffToCore(sourceSegment, sourceSegment)
+						if (!sourcePublished && !sourceSegment.float && segmentPublishIsDeferred(sourceSegment.id)) {
+							// Deferred behind another in-flight move — not a failure, but
+							// not converged either: same operator warning, retry preserved.
+							// A floated or otherwise nothing-owed source stays silent.
+							markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
+							sendError = sendError ?? new Error('Source segment publish deferred behind an earlier move')
+						}
+					} catch (error) {
+						sendError = sendError ?? error
+					}
+				} else {
+					// The destination did not go out — failed, or itself deferred behind
+					// an earlier move. Either way the source retirement must wait: the
+					// dependency registered above keeps it queued until the destination
+					// carries the story. A silent deferral still means Core is behind,
+					// so the operator gets the same warning as a plain failure.
+					markSegmentStale(sourceSegment.rundownId, sourceSegment.id)
+					sendError = sendError ?? new Error('Destination segment publish deferred behind an earlier move')
+				}
+				if (sendError) throw sendError
 			} else throw new Error('Cannot find segments while cloning')
-			returnedResult = result
 		}
 	} catch (e) {
 		console.error(e)
 		returnedError = e
+	}
+
+	if (returnedResult && returnedError) {
+		// The move committed in SQLite but a later step failed (e.g. Core delivery).
+		// The operator must know air state can diverge — the warning rides the ack
+		// as a transient field; it is never persisted.
+		return {
+			result: {
+				...returnedResult,
+				coreSyncWarning:
+					'Part moved, but updating Sofie Core failed — the on-air rundown may be out of date until the next successful sync.',
+			},
+			error: returnedError,
+		}
 	}
 
 	return { result: returnedResult, error: returnedError }
@@ -977,13 +1299,12 @@ async function handlePartDelete(payload: MutationRundownDelete, io?: Server) {
 		const { result: rundown } = await rundownMutations.read({ id: document.rundownId })
 		if (rundown && !Array.isArray(rundown) && rundown.sync) {
 			try {
-				await coreHandler.core.coreMethods.dataPartDelete(
-					document.rundownId,
-					document.segmentId,
-					document.id
+				await enqueueCoreSend(() =>
+					coreHandler.core.coreMethods.dataPartDelete(document.rundownId, document.segmentId, document.id)
 				)
 			} catch (error) {
 				console.error(error)
+				markSegmentStale(document.rundownId, document.segmentId)
 				returnedError = error
 			}
 		}
@@ -1005,16 +1326,24 @@ export async function sendPartUpdateToCore(partId: string) {
 			return
 		}
 
-		await coreHandler.core.coreMethods.dataPartUpdate(
-			result.rundownId,
-			result.segmentId,
-			await mutatePart(result)
-		)
+		await enqueueCoreSend(async () => {
+			try {
+				await coreHandler.core.coreMethods.dataPartUpdate(result.rundownId, result.segmentId, await mutatePart(result))
+			} catch (error) {
+				// A projection failure must recover exactly like a delivery failure —
+				// never publish an incomplete payload, never lose the edit silently.
+				markSegmentStale(result.rundownId, result.segmentId)
+				throw error
+			}
+		})
 	}
 }
 
 export async function getMutatedPartsFromSegment(segmentId: string): Promise<MutatedPart[]> {
-	const { result: parts } = await mutations.read({ segmentId })
+	// A failed read must never become an empty part list — full-state segment
+	// sends would publish the empty projection over a populated segment.
+	const { result: parts, error } = await mutations.read({ segmentId })
+	if (error) throw error
 
 	if (parts && Array.isArray(parts)) {
 		// Omit skip/float parts on full rundown sync — otherwise Sofie re-creates them

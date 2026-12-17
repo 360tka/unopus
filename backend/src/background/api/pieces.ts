@@ -493,7 +493,12 @@ export const mutations = {
 				throw new Error('Either the source or target Part was not found')
 			}
 
-			const { result: sourcePiecesResult } = await mutations.read({ partId: fromPartId })
+			// A failed read must never look like an empty story — callers gate
+			// destructive actions (source deletion in move) on this result.
+			const { result: sourcePiecesResult, error: sourcePiecesError } = await mutations.read({
+				partId: fromPartId
+			})
+			if (sourcePiecesError) throw sourcePiecesError
 			const sourcePieces = Array.isArray(sourcePiecesResult)
 				? sourcePiecesResult
 				: sourcePiecesResult
@@ -570,8 +575,8 @@ export function registerPiecesHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Delete:
 				{
-					const { result, error } = await handleDeletePiece(payload)
-					if (!error) io.emit('pieces:update', { action: 'update', pieces: [] })
+					const { result, error, committed } = await handleDeletePiece(payload)
+					if (committed) io.emit('pieces:update', { action: 'update', pieces: [] })
 					callback(result || error)
 				}
 				break
@@ -711,7 +716,13 @@ async function handleDeletePiece(payload: MutationPieceDelete) {
 			}
 		}
 
-		return { result: returnedError === undefined ? true : undefined, error: returnedError }
+		return {
+			result: returnedError === undefined ? true : undefined,
+			error: returnedError,
+			// The local deletion is what the UI must reflect — a projection failure
+			// after commit must not suppress the invalidation.
+			committed: deleteError === undefined
+		}
 	}
 }
 
@@ -852,7 +863,11 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
 }
 
 export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedPiece[]> {
-	const { result: pieces } = await mutations.read({ partId: partId })
+	// Same contract as the segment/part reads above it: a failed read must never
+	// become an empty piece list inside a full-state publish — recovery would
+	// acknowledge a story missing its pieces.
+	const { result: pieces, error } = await mutations.read({ partId: partId })
+	if (error) throw error
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
