@@ -57,32 +57,34 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 	} else if (!wasSynced && willSync) {
 		// The rundown was not synced, but now it should be synced (so we create it in core)
 		// The payload is built inside the queued task — execution-time truth.
-		return enqueueCoreSend(async () => {
+		const released = await enqueueCoreSend(async () => {
 			if (rundownPublishMustDefer(newDocument.id)) {
 				// A source segment in this rundown is waiting on a destination elsewhere —
 				// publishing now would omit the moved story from air entirely.
 				markRundownRepublishPending(newDocument.id)
-				return undefined
+				return { result: undefined, released: [] as string[] }
 			}
 			const seqAtPreparation = currentDependencySeq()
 			const result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
-			const released = clearDependenciesForRundown(newDocument.id, seqAtPreparation)
-			if (released.length) await wakeReleasedSources(released)
-			return result
+			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
 		})
+		// The wake enqueues its own work — awaiting it inside the task would deadlock
+		// the chain behind itself. It runs only after this task has left the queue.
+		if (released.released.length) await wakeReleasedSources(released.released)
+		return released.result
 	} else if (wasSynced && willSync) {
 		// The rundown was synced and still should be synced (so we send an update to core)
-		return enqueueCoreSend(async () => {
+		const released = await enqueueCoreSend(async () => {
 			if (rundownPublishMustDefer(newDocument.id)) {
 				markRundownRepublishPending(newDocument.id)
-				return undefined
+				return { result: undefined, released: [] as string[] }
 			}
 			const seqAtPreparation = currentDependencySeq()
 			const result = await coreHandler.core.coreMethods.dataRundownUpdate(await mutateRundown(newDocument))
-			const released = clearDependenciesForRundown(newDocument.id, seqAtPreparation)
-			if (released.length) await wakeReleasedSources(released)
-			return result
+			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
 		})
+		if (released.released.length) await wakeReleasedSources(released.released)
+		return released.result
 	}
 }
 

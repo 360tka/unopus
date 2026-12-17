@@ -191,19 +191,19 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 		})
 	if (wasExcluded && !isExcluded) {
 		// Restored from float/skip — push a fresh update into Sofie.
-		observeFailure(
+		void observeFailure(
 			enqueueCoreSend(async () =>
 				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
 			)
 		)
 	} else if (!wasExcluded && isExcluded) {
-		observeFailure(
+		void observeFailure(
 			enqueueCoreSend(() =>
 				coreHandler.core.coreMethods.dataPartDelete(newPart.rundownId, newPart.segmentId, newPart.id)
 			)
 		)
 	} else if (!wasExcluded && !isExcluded) {
-		observeFailure(
+		void observeFailure(
 			enqueueCoreSend(async () =>
 				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
 			)
