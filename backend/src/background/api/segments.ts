@@ -249,7 +249,13 @@ export async function wakeReleasedSources(released: string[]): Promise<void> {
 	for (const rundownId of [...pendingRundownRepublish]) {
 		pendingRundownRepublish.delete(rundownId)
 		try {
-			const { result } = await rundownMutations.read({ id: rundownId })
+			const { result, error: readError } = await rundownMutations.read({ id: rundownId })
+			if (!result && readError) {
+				// The read itself failed — nothing is proven about the rundown, so
+				// the republish stays pending for the next wake.
+				pendingRundownRepublish.add(rundownId)
+				continue
+			}
 			if (result && !Array.isArray(result) && result.sync && !result.isTemplate) {
 				await sendRundownDiffToCore(result, result)
 			}
@@ -307,6 +313,10 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 						markSegmentStale(rundownId, segmentId)
 						return false
 					}
+					// Sync may have been turned off while this replay queued — nothing
+					// may be republished into a rundown Core no longer carries.
+					const { result: parent } = await rundownMutations.read({ id: rundownId })
+					if (!parent || Array.isArray(parent) || !parent.sync) return false
 					seqAtPreparation = dependencySeqCounter
 					const mutated = await mutateSegment(currentSegment)
 					try {
@@ -328,12 +338,20 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 			} else {
 				// Confirmed missing, floated, or re-homed under another rundown — Core
 				// should not carry it here. Never send its content across rundowns.
+				const seqAtPreparation = currentDependencySeq()
 				const deleteSent = await enqueueCoreSend(async () => {
 					// Destruction is revalidated at execution time: a replacement segment
 					// created under the same id while this retry waited must not be
 					// deleted — it belongs to a new lifecycle.
 					const now = probeSegmentRaw(segmentId)
+					// An unreadable probe proves nothing — skip rather than destroy,
+					// the stale marker keeps the retry alive.
+					if (now.state === 'error') return false
 					if (now.state === 'ok' && now.segment.rundownId === rundownId && !now.segment.float) return false
+					// Sync may have been turned off while this retry queued — the
+					// rundown's removal from Core is the current truth.
+					const { result: parent } = await rundownMutations.read({ id: rundownId })
+					if (!parent || Array.isArray(parent) || !parent.sync) return false
 					await coreHandler.core.coreMethods.dataSegmentDelete(rundownId, segmentId)
 					return true
 				})
@@ -343,8 +361,10 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 				}
 				// A destination that no longer publishes can never satisfy obligations
 				// toward it — the story it owed is gone or intentionally off air, so
-				// the sources it held back may publish again.
-				const released = clearDependenciesFor(segmentId)
+				// the sources it held back may publish again. The bound keeps
+				// obligations registered after this retry started — they belong to a
+				// newer lifecycle this delete never covered.
+				const released = clearDependenciesFor(segmentId, seqAtPreparation)
 				if (released.length) await wakeReleasedSources(released)
 			}
 			if (entries.get(segmentId) === revision) entries.delete(segmentId)
@@ -1075,6 +1095,9 @@ async function handleCreateSegment(payload: MutationSegmentCreate) {
 					)
 				} catch (error) {
 					console.error(error)
+					// Committed locally but never delivered — the replay scan must
+					// carry it, otherwise only manual intervention ever publishes it.
+					markSegmentStale(result.rundownId, result.id)
 					returnedError = error
 				}
 			}
@@ -1230,6 +1253,10 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 			// systems in the destructive direction. Report only.
 			returnedError = deleteError
 		} else if (document && 'id' in document) {
+			// Captured immediately after the local commit: registrations arriving
+			// later can only belong to a recreated segment's lifecycle and must
+			// survive this deletion's cleanup.
+			const seqAtPreparation = currentDependencySeq()
 			const { result: rundown } = await rundownMutations.read({ id: document.rundownId })
 			if (rundown && !Array.isArray(rundown) && rundown.sync) {
 				try {
@@ -1238,9 +1265,6 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 					await enqueueCoreSend(() =>
 						coreHandler.core.coreMethods.dataSegmentDelete(document.rundownId, document.id)
 					)
-					// Deleting a destination retires its obligations — the story is gone.
-					const released = clearDependenciesFor(document.id)
-					if (released.length) await wakeReleasedSources(released)
 				} catch (error) {
 					console.error(error)
 					// The segment is gone locally but possibly not in Core — record it so
@@ -1249,6 +1273,11 @@ async function handleDeleteSegment(payload: MutationSegmentDelete) {
 					returnedError = error
 				}
 			}
+			// Retired regardless of Core eligibility or outcome: the destination no
+			// longer exists locally, so no publish of it can ever satisfy the
+			// obligations it owed — the sources it holds must not wait forever.
+			const released = clearDependenciesFor(document.id, seqAtPreparation)
+			if (released.length) await wakeReleasedSources(released)
 		}
 
 		return { result: returnedError === undefined ? true : undefined, error: returnedError }
