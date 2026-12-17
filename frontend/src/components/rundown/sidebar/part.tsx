@@ -33,11 +33,20 @@ export function SidebarPart({
 	const handleCopyPart = () =>
 		dispatch(copyPart({ id: part.id, rundownId: part.rundownId }))
 			.unwrap()
-			.then((newPart) =>
-				navigate({
+			.then(async (newPart) => {
+				await navigate({
 					to: `/rundown/${newPart.rundownId}/segment/${newPart.segmentId}/part/${newPart.id}`
 				})
-			)
+				// The copy committed — a warning means delivery is deferred behind a
+				// move dependency, not that the copy failed. Mirrors the move sidebar.
+				const coreSyncWarning = (newPart as Part & { coreSyncWarning?: string }).coreSyncWarning
+				if (coreSyncWarning) {
+					toasts.show({
+						headerContent: 'Copying part',
+						bodyContent: coreSyncWarning
+					})
+				}
+			})
 			.catch(() =>
 				toasts.show({
 					headerContent: 'Adding piece',

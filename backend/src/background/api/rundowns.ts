@@ -81,7 +81,15 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 				return { result: undefined, released: [] as string[] }
 			}
 			const seqAtPreparation = currentDependencySeq()
-			const result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
+			let result
+			try {
+				result = await coreHandler.core.coreMethods.dataRundownCreate(await mutateRundown(newDocument))
+			} catch (error) {
+				// Saved locally but never delivered — stay pending so the next wake
+				// republishes instead of the rundown existing only on one side.
+				markRundownRepublishPending(newDocument.id)
+				throw error
+			}
 			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
 		})
 		// The wake enqueues its own work — awaiting it inside the task would deadlock
@@ -105,9 +113,12 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 				// deferred behind a move dependency wakes into exactly this path, and
 				// without the fallback it would fail forever. Mirrors the segment-level
 				// update/create pattern.
-				result = await coreHandler.core.coreMethods.dataRundownCreate(mutated).catch(() => {
+				try {
+					result = await coreHandler.core.coreMethods.dataRundownCreate(mutated)
+				} catch {
+					markRundownRepublishPending(newDocument.id)
 					throw updateError
-				})
+				}
 			}
 			return { result, released: clearDependenciesForRundown(newDocument.id, seqAtPreparation) }
 		})
@@ -170,6 +181,7 @@ export const mutations = {
 
 			if (rundownReadError || !sourceRundown) returnedError = rundownReadError
 			else {
+				let createdCopyId: string | undefined
 				try {
 					if (payload.targetDate !== undefined && !isValidYyyyMmDd(payload.targetDate)) {
 						throw new Error(`Invalid targetDate "${payload.targetDate}"`)
@@ -235,6 +247,7 @@ export const mutations = {
 						console.error(createError)
 						throw new Error('Could not create new Rundown while copying.')
 					}
+					createdCopyId = newRundown.id
 					const copiedSegments = await segmentsMutations.cloneFromRundownToRundown({
 						fromRundownId: sourceRundown.id,
 						toRundownId: newRundown.id
@@ -267,6 +280,17 @@ export const mutations = {
 								: undefined
 				} catch (e) {
 					returnedError = e
+				}
+
+				if (returnedError && createdCopyId) {
+					// A read or clone failure mid-copy must not leave a partial copy
+					// behind — the operator was told it failed. Best-effort: the
+					// rundown delete cascades to every copied segment, part, piece.
+					try {
+						await mutations.delete({ id: createdCopyId })
+					} catch (cleanupError) {
+						console.error('Failed to roll back partial rundown copy', cleanupError)
+					}
 				}
 			}
 			return { result: !returnedError ? result : undefined, error: returnedError }

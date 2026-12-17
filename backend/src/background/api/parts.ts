@@ -191,13 +191,17 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 			console.error('Part write to Core failed — segment marked for recovery', error)
 			markSegmentStale(newPart.rundownId, newPart.segmentId)
 		})
+	// Publication payloads are built from state re-read inside the queued task:
+	// a captured row can be stale by the time the write executes, and a part
+	// deleted or excluded while the write queued must not be recreated in Core.
+	const publishCurrentPart = async () => {
+		const { result: current } = await mutations.readOne(newPart.id)
+		if (!current || current.float || current.skip) return
+		await coreHandler.core.coreMethods.dataPartUpdate(current.rundownId, current.segmentId, await mutatePart(current))
+	}
 	if (wasExcluded && !isExcluded) {
 		// Restored from float/skip — push a fresh update into Sofie.
-		void observeFailure(
-			enqueueCoreSend(async () =>
-				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
-			)
-		)
+		void observeFailure(enqueueCoreSend(publishCurrentPart))
 	} else if (!wasExcluded && isExcluded) {
 		void observeFailure(
 			enqueueCoreSend(() =>
@@ -205,11 +209,7 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 			)
 		)
 	} else if (!wasExcluded && !isExcluded) {
-		void observeFailure(
-			enqueueCoreSend(async () =>
-				coreHandler.core.coreMethods.dataPartUpdate(newPart.rundownId, newPart.segmentId, await mutatePart(newPart))
-			)
-		)
+		void observeFailure(enqueueCoreSend(publishCurrentPart))
 	}
 }
 
@@ -1118,8 +1118,14 @@ async function handlePartMove(payload: MutationPartMove) {
 			// dependency cycle — a swap mid-outage has no publish order that keeps
 			// both stories on air. Refuse before committing; the operator retries
 			// once recovery has published the first move.
+			// Gated on the same condition as registration below: a move into a floated
+			// destination never registers a dependency, so no cycle can exist either —
+			// rejecting it would be a false positive.
 			if (
-				document.segmentId !== target.segmentId &&
+				sourceSegment &&
+				targetSegment &&
+				sourceSegment.id !== targetSegment.id &&
+				!targetSegment.float &&
 				moveWouldCreateDependencyCycle(document.segmentId, target.segmentId)
 			) {
 				throw new Error('Cannot move here while the rundown is resynchronizing — please retry shortly')

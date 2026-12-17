@@ -340,7 +340,14 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 					// it is taken — a deletion committed while this replay waited must
 					// not be undone by recreating the segment in Core.
 					const now = probeSegmentRaw(segmentId)
-					if (now.state !== 'ok' || now.documentText !== probe.documentText) {
+					// Ownership is part of identity but lives outside the document
+					// text: a same-id recreation in another rundown with identical
+					// content must never receive this rundown's replay.
+					if (
+						now.state !== 'ok' ||
+						now.documentText !== probe.documentText ||
+						now.segment.rundownId !== rundownId
+					) {
 						markSegmentStale(rundownId, segmentId)
 						return false
 					}
@@ -655,6 +662,7 @@ export const mutations = {
 			else {
 				let targetPlaylistId = sourceSegment.playlistId
 				let targetRundownId = payload.rundownId
+				let createdCopyId: string | undefined
 
 				try {
 					// If a rundownId was passed, read its metadata for the new segment
@@ -683,6 +691,7 @@ export const mutations = {
 						console.error(createError)
 						throw new Error('Could not create new part while copying.')
 					}
+					createdCopyId = newSegment.id
 					const copiedParts = await partMutations.cloneFromSegmentToSegment({
 						fromSegmentId: sourceSegment.id,
 						toSegmentId: newSegment.id
@@ -712,6 +721,18 @@ export const mutations = {
 								: undefined
 				} catch (e) {
 					returnedError = e
+				}
+
+				if (returnedError && createdCopyId) {
+					// A piece-read or clone failure mid-copy must not leave a partial
+					// destination subtree behind — the operator was told the copy
+					// failed, so nothing of it may exist. Best-effort: the row delete
+					// cascades to its parts and pieces.
+					try {
+						await mutations.delete({ id: createdCopyId })
+					} catch (cleanupError) {
+						console.error('Failed to roll back partial segment copy', cleanupError)
+					}
 				}
 			}
 

@@ -218,12 +218,14 @@ const partsSlice = createSlice({
 				}
 			})
 			.addCase(reorderParts.fulfilled, (state, action) => {
-				state.status = 'succeeded'
-				state.rundownId = action.meta.arg.element.rundownId
+				// A reorder acknowledgement carries rows only — status, rundownId, and
+				// error belong to loadParts, so a failed full load stays eligible for
+				// retry. Rows merge only when the acknowledgement belongs to the
+				// rundown this slice currently holds.
+				if (state.rundownId !== action.meta.arg.element.rundownId) return
 				state.parts = state.parts.map(
 					(part) => action.payload.find((newPart) => newPart.id === part.id) ?? part
 				)
-				state.error = null
 			})
 			.addCase(removePart.fulfilled, (state, action) => {
 				const index = state.parts.findIndex((part) => part.id === action.payload.id)

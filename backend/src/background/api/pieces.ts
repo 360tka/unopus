@@ -575,8 +575,8 @@ export function registerPiecesHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Delete:
 				{
-					const { result, error } = await handleDeletePiece(payload)
-					if (!error) io.emit('pieces:update', { action: 'update', pieces: [] })
+					const { result, error, committed } = await handleDeletePiece(payload)
+					if (committed) io.emit('pieces:update', { action: 'update', pieces: [] })
 					callback(result || error)
 				}
 				break
@@ -716,7 +716,13 @@ async function handleDeletePiece(payload: MutationPieceDelete) {
 			}
 		}
 
-		return { result: returnedError === undefined ? true : undefined, error: returnedError }
+		return {
+			result: returnedError === undefined ? true : undefined,
+			error: returnedError,
+			// The local deletion is what the UI must reflect — a projection failure
+			// after commit must not suppress the invalidation.
+			committed: deleteError === undefined
+		}
 	}
 }
 
