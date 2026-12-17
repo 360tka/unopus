@@ -284,10 +284,6 @@ async function flushStaleSegments(rundownId: string, exceptSegmentId: string): P
 		// later pass. Entries stay in the map during the attempt — only a success
 		// clears exactly the revision it delivered, so newer failure markers survive.
 		if (entries.get(segmentId) !== revision) continue
-		// A deferred source must not be replayed while its destination publication
-		// is still pending — the dependency, not map order, enforces the move's
-		// no-omission policy.
-		if (segmentPublishDependencies.has(segmentId)) continue
 		try {
 			const probe = probeSegmentRaw(segmentId)
 			if (probe.state === 'error') {
@@ -393,8 +389,12 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		return true
 	}
 
+	// A float transition is an explicit retirement, not a projection: the operator
+	// took the segment off air, and a pending move must not keep it live. Only
+	// content-carrying writes defer behind move dependencies.
+	const isRetirement = !oldSegment.float && newSegment.float
 	// Fast-path check — the authoritative one runs inside the queued task below.
-	if (segmentPublishDependencies.has(newSegment.id)) {
+	if (!isRetirement && segmentPublishDependencies.has(newSegment.id)) {
 		// A source whose move destination has not published yet must not go out at
 		// all — even for unrelated direct edits, the full-state write would omit the
 		// moved story. Defer it; recovery delivers once the dependency clears.
@@ -413,8 +413,9 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 		outcome = await enqueueCoreSend<SendOutcome>(async () => {
 			// Re-checked at execution time: a move can register its dependency while
 			// this write is still waiting in the queue — the write must not publish
-			// a source state that omits the moved story.
-			if (segmentPublishDependencies.has(newSegment.id)) return 'deferred'
+			// a source state that omits the moved story. Retirement is exempt: the
+			// operator's decision to take the segment off air is always honored.
+			if (!isRetirement && segmentPublishDependencies.has(newSegment.id)) return 'deferred'
 			// Registration is post-commit, so anything stamped before this point is
 			// already inside the payload this task is about to build.
 			seqAtPreparation = dependencySeqCounter

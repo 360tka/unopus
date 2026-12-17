@@ -570,9 +570,20 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 		// Captured before the rows go: obligations toward this rundown's segments
 		// become unsatisfiable the moment the delete commits, and the segments
 		// themselves are no longer there to identify them afterward.
-		const segmentRows = document && 'id' in document
-			? (db.prepare('SELECT id FROM segments WHERE rundownId = ?').all(payload.id) as { id: string }[])
-			: []
+		let segmentRows: { id: string }[] = []
+		if (document && 'id' in document) {
+			try {
+				segmentRows = db.prepare('SELECT id FROM segments WHERE rundownId = ?').all(payload.id) as {
+					id: string
+				}[]
+			} catch (error) {
+				// Without the segment list the obligation cleanup cannot run — the
+				// delete must not proceed half-protected. Report it in the shape the
+				// socket listener acknowledges.
+				console.error(error)
+				return { committed: false, error: error instanceof Error ? error : new Error(String(error)) }
+			}
+		}
 		// Captured before the rows go: registrations arriving after this point can
 		// only belong to a recreated lifecycle and must survive the cleanup.
 		const seqAtPreparation = currentDependencySeq()
