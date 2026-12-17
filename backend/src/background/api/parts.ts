@@ -195,8 +195,16 @@ async function sendPartDiffToCore(oldPart: Part, newPart: Part) {
 	// a captured row can be stale by the time the write executes, and a part
 	// deleted or excluded while the write queued must not be recreated in Core.
 	const publishCurrentPart = async () => {
-		const { result: current } = await mutations.readOne(newPart.id)
-		if (!current || current.float || current.skip) return
+		const { result: current, error: readError } = await mutations.readOne(newPart.id)
+		// readOne errors both when the row is gone and when the read itself fails.
+		// A missing row after a committed edit means the part was deleted — quiet
+		// no-op. Anything else proves nothing, so it must surface: observeFailure
+		// marks the segment stale and recovery republishes the truth.
+		if (!current) {
+			if (readError && !/not found/i.test(readError.message)) throw readError
+			return
+		}
+		if (current.float || current.skip) return
 		await coreHandler.core.coreMethods.dataPartUpdate(current.rundownId, current.segmentId, await mutatePart(current))
 	}
 	if (wasExcluded && !isExcluded) {
@@ -427,6 +435,10 @@ export const mutations = {
 							if (cleanupError) {
 								console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
 							}
+							// A projection overlapping the copy may already have published
+							// the partial destination — recovery must reconcile whatever
+							// Core saw, same as the move rollback.
+							markSegmentStale(newPart.rundownId, newPart.segmentId)
 						} catch (cleanupError) {
 							console.error('Failed to clean up incomplete copied part', newPart.id, cleanupError)
 						}

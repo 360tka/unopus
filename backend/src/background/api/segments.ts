@@ -458,6 +458,16 @@ export async function sendSegmentDiffToCore(oldSegment: Segment, newSegment: Seg
 			// a source state that omits the moved story. Retirement is exempt: the
 			// operator's decision to take the segment off air is always honored.
 			if (carriesContent && segmentPublishDependencies.has(newSegment.id)) return 'deferred'
+			// Ownership is part of identity: a same-id recreation in another rundown
+			// while this write queued must never receive this rundown's payload —
+			// mutateSegment reads child rows by segment id alone. The stale marker
+			// sends the scan back to probe fresh truth (delete branch for a rehomed
+			// or deleted segment, update branch for a legitimate replacement).
+			const ownershipProbe = probeSegmentRaw(newSegment.id)
+			if (ownershipProbe.state !== 'ok' || ownershipProbe.segment.rundownId !== newSegment.rundownId) {
+				markSegmentStale(newSegment.rundownId, newSegment.id)
+				return 'noop'
+			}
 			// Registration is post-commit, so anything stamped before this point is
 			// already inside the payload this task is about to build.
 			seqAtPreparation = dependencySeqCounter
