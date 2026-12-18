@@ -31,12 +31,13 @@ Only browser-safe values are returned. After login the user is identified by id
 
 ## Source maps (optional)
 
-`vite build` emits **hidden** source maps. The Dockerfile uploads them with `posthog-cli`
-only when the build secrets `posthog_cli_token` and `posthog_cli_env_id` are non-empty
-(`posthog_cli_host` optional; defaults to PostHog cloud), then always deletes `*.map` so
-they are not shipped. In `release.yaml` these come from the repo secrets
-`POSTHOG_CLI_TOKEN`, `POSTHOG_CLI_ENV_ID` and (optional) `POSTHOG_CLI_HOST`. The CI
-runner must be able to reach that host; the LAN proxy is for browsers only.
+`vite build` emits **hidden** source maps. The Dockerfile uploads them with
+[`hog`](https://posthog.com/docs/cli) (`error-tracking inject` + `upload --kind js`,
+release `rundown-editor` @ the git SHA) only when the repo secrets
+`POSTHOG_SOURCEMAP_API_KEY` (a personal API key with only `error_tracking:write`, for the
+one project) and `POSTHOG_PROJECT_ID` are set. Otherwise it is skipped. `*.map` files are
+always deleted, so none ship in the image. Upload goes straight from the CI runner to
+PostHog EU; the LAN proxy is for browsers only.
 
 ## Example
 

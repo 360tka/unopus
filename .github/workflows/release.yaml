@@ -65,9 +65,10 @@ jobs:
           push: true
           secrets: |
             demo_assets_token=${{ secrets.DEMO_ASSETS_READ_TOKEN }}
-            posthog_cli_token=${{ secrets.POSTHOG_CLI_TOKEN }}
-            posthog_cli_env_id=${{ secrets.POSTHOG_CLI_ENV_ID }}
-            posthog_cli_host=${{ secrets.POSTHOG_CLI_HOST }}
+            posthog_sourcemap_api_key=${{ secrets.POSTHOG_SOURCEMAP_API_KEY }}
+            posthog_project_id=${{ secrets.POSTHOG_PROJECT_ID }}
+          build-args: |
+            RELEASE_VERSION=${{ github.sha }}
           tags: |
             ghcr.io/${{ env.REPO }}:${{ github.ref_name }}
             ghcr.io/${{ env.REPO }}:latest

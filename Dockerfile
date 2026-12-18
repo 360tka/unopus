@@ -42,23 +42,22 @@ ENV DEMO_ASSETS_ROOT=/app/demo-assets-checkout
 # Build the app
 RUN yarn build
 
-# Optional PostHog source-map upload (error-tracking stack traces). Runs only when the
-# posthog_cli_token + posthog_cli_env_id build secrets are non-empty; silently skipped
-# otherwise. posthog_cli_host is optional (defaults to PostHog cloud). Secrets are
-# mounted, never stored in a layer. .map files are always removed afterwards so they
-# are never shipped in the image.
-RUN --mount=type=secret,id=posthog_cli_token \
-	--mount=type=secret,id=posthog_cli_env_id \
-	--mount=type=secret,id=posthog_cli_host \
-	set -e; \
-	T="$(cat /run/secrets/posthog_cli_token 2>/dev/null || true)"; \
-	E="$(cat /run/secrets/posthog_cli_env_id 2>/dev/null || true)"; \
-	H="$(cat /run/secrets/posthog_cli_host 2>/dev/null || true)"; \
-	if [ -n "$T" ] && [ -n "$E" ]; then \
-		export POSTHOG_CLI_TOKEN="$T" POSTHOG_CLI_ENV_ID="$E"; \
-		[ -n "$H" ] && export POSTHOG_CLI_HOST="$H"; \
-		npx --yes @posthog/cli@latest sourcemap inject --directory frontend/dist \
-		&& npx --yes @posthog/cli@latest sourcemap upload --directory frontend/dist \
+# Optional PostHog source-map upload (readable error-tracking stack traces), with
+# hog — the PostHog CLI (posthog-cli is deprecated). Runs only when the
+# posthog_sourcemap_api_key (personal API key, scope error_tracking:write) and
+# posthog_project_id build secrets are non-empty; skipped otherwise. Secrets are
+# mounted, never stored in a layer. An upload failure never fails the build, and
+# .map files are always removed so they never ship in the image.
+ARG RELEASE_VERSION=unknown
+RUN --mount=type=secret,id=posthog_sourcemap_api_key \
+	--mount=type=secret,id=posthog_project_id \
+	K="$(cat /run/secrets/posthog_sourcemap_api_key 2>/dev/null || true)"; \
+	P="$(cat /run/secrets/posthog_project_id 2>/dev/null || true)"; \
+	if [ -n "$K" ] && [ -n "$P" ]; then \
+		export HOG_PERSONAL_API_KEY="$K" HOG_PROJECT_ID="$P" HOG_HOST="https://eu.posthog.com"; \
+		REL="--release-name rundown-editor --release-version $RELEASE_VERSION"; \
+		npx --yes hog@1 error-tracking inject frontend/dist $REL \
+		&& npx --yes hog@1 error-tracking upload frontend/dist --kind js --delete-after $REL \
 		|| echo "WARNING: PostHog source map upload failed (non-fatal)"; \
 	fi; \
 	find frontend/dist -name '*.map' -type f -delete
