@@ -27,6 +27,32 @@ function cleanup(): void {
 	db.prepare(`DELETE FROM settings WHERE id = 'settings'`).run()
 }
 
+/** Minimal rundown → segment → part tree the pieces under test hang off. */
+function insertRundownSegmentPart(): void {
+	db.prepare(`INSERT INTO rundowns (id, playlistId, document) VALUES (?, NULL, json(?))`).run(
+		RUNDOWN,
+		JSON.stringify({
+			id: RUNDOWN,
+			playlistId: null,
+			name: 'r',
+			sync: false,
+			isTemplate: false,
+			payload: {}
+		})
+	)
+	db.prepare(
+		`INSERT INTO segments (id, playlistId, rundownId, document) VALUES (?, NULL, ?, json(?))`
+	).run(SEGMENT, RUNDOWN, JSON.stringify({ id: SEGMENT, rundownId: RUNDOWN, name: 's', rank: 0 }))
+	db.prepare(
+		`INSERT INTO parts (id, playlistId, rundownId, segmentId, document) VALUES (?, NULL, ?, ?, json(?))`
+	).run(
+		PART,
+		RUNDOWN,
+		SEGMENT,
+		JSON.stringify({ id: PART, rundownId: RUNDOWN, segmentId: SEGMENT, name: 'p', rank: 0 })
+	)
+}
+
 async function createPiece(payload?: Record<string, number>) {
 	const { result, error } = await piecesMutations.create({
 		playlistId: null,
@@ -46,28 +72,7 @@ describe('piece creation uses site volume defaults', () => {
 		cleanup()
 		const { error } = await typeManifestMutations.create(manifest)
 		assert.equal(error, undefined)
-		db.prepare(`INSERT INTO rundowns (id, playlistId, document) VALUES (?, NULL, json(?))`).run(
-			RUNDOWN,
-			JSON.stringify({
-				id: RUNDOWN,
-				playlistId: null,
-				name: 'r',
-				sync: false,
-				isTemplate: false,
-				payload: {}
-			})
-		)
-		db.prepare(
-			`INSERT INTO segments (id, playlistId, rundownId, document) VALUES (?, NULL, ?, json(?))`
-		).run(SEGMENT, RUNDOWN, JSON.stringify({ id: SEGMENT, rundownId: RUNDOWN, name: 's', rank: 0 }))
-		db.prepare(
-			`INSERT INTO parts (id, playlistId, rundownId, segmentId, document) VALUES (?, NULL, ?, ?, json(?))`
-		).run(
-			PART,
-			RUNDOWN,
-			SEGMENT,
-			JSON.stringify({ id: PART, rundownId: RUNDOWN, segmentId: SEGMENT, name: 'p', rank: 0 })
-		)
+		insertRundownSegmentPart()
 	})
 	afterEach(cleanup)
 
@@ -128,28 +133,7 @@ describe('copying pieces preserves an absent volume', () => {
 		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(NO_DEFAULT)
 		await typeManifestMutations.create(manifest)
 		await typeManifestMutations.create(noDefaultManifest)
-		db.prepare(`INSERT INTO rundowns (id, playlistId, document) VALUES (?, NULL, json(?))`).run(
-			RUNDOWN,
-			JSON.stringify({
-				id: RUNDOWN,
-				playlistId: null,
-				name: 'r',
-				sync: false,
-				isTemplate: false,
-				payload: {}
-			})
-		)
-		db.prepare(
-			`INSERT INTO segments (id, playlistId, rundownId, document) VALUES (?, NULL, ?, json(?))`
-		).run(SEGMENT, RUNDOWN, JSON.stringify({ id: SEGMENT, rundownId: RUNDOWN, name: 's', rank: 0 }))
-		db.prepare(
-			`INSERT INTO parts (id, playlistId, rundownId, segmentId, document) VALUES (?, NULL, ?, ?, json(?))`
-		).run(
-			PART,
-			RUNDOWN,
-			SEGMENT,
-			JSON.stringify({ id: PART, rundownId: RUNDOWN, segmentId: SEGMENT, name: 'p', rank: 0 })
-		)
+		insertRundownSegmentPart()
 	})
 	afterEach(() => {
 		cleanup()
