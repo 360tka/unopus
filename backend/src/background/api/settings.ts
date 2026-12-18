@@ -158,11 +158,13 @@ async function validateDailyTemplateSettings(
 /** Keep only overrides for piece types that exist and have a numeric `volume` field. */
 async function dropUnknownVolumePieceTypes(
 	defaults: Record<string, number> | undefined
-): Promise<Record<string, number>> {
+): Promise<{ result?: Record<string, number>; error?: Error }> {
 	const normalized = normalizePieceVolumeDefaults(defaults)
-	if (Object.keys(normalized).length === 0) return normalized
-	const { result } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
-	return filterToVolumePieceTypes(normalized, Array.isArray(result) ? result : [])
+	if (Object.keys(normalized).length === 0) return { result: normalized }
+	const { result, error } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
+	// A failed read must not look like "no manifests" - that would wipe every override.
+	if (error) return { error }
+	return { result: filterToVolumePieceTypes(normalized, Array.isArray(result) ? result : []) }
 }
 
 export const mutations = {
@@ -177,9 +179,12 @@ export const mutations = {
 			return { error: validationError }
 		}
 
+		const volumes = await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
+		if (volumes.error) return { error: volumes.error }
+
 		const document = {
 			...normalized,
-			pieceVolumeDefaults: await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
+			pieceVolumeDefaults: volumes.result
 		}
 
 		try {
@@ -257,12 +262,19 @@ export const mutations = {
 			return { error: validationError }
 		}
 
+		// Absent field = leave stored overrides untouched (skip the manifest read entirely).
+		const hasVolumeDefaults = Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')
+		const volumes = hasVolumeDefaults
+			? await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
+			: { result: undefined, error: undefined }
+		if (volumes.error) return { error: volumes.error }
+
 		const update: ApplicationSettings = {
 			...payload,
 			scriptCps: normalized.scriptCps,
 			iluDurationMode: normalized.iluDurationMode,
 			showPartScriptExcerpt: normalized.showPartScriptExcerpt,
-			pieceVolumeDefaults: await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults),
+			pieceVolumeDefaults: volumes.result,
 			skipStatusUnlessEditorChecked: normalized.skipStatusUnlessEditorChecked,
 			requireEditorCheckForAir: normalized.requireEditorCheckForAir,
 			ignoreCoreContentStatus: normalized.ignoreCoreContentStatus,

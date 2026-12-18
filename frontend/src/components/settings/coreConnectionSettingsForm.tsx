@@ -44,12 +44,24 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 	const [testVariant, setTestVariant] = useState<'success' | 'danger'>('success')
 	const [testing, setTesting] = useState(false)
 
+	/**
+	 * Only send `pieceVolumeDefaults` when the operator edited it; the backend treats an absent
+	 * field as "leave unchanged", so a stale form can't revert another operator's overrides.
+	 * (Detecting concurrent edits to the same group is out of scope.)
+	 */
+	const withVolumeDefaultsIfEdited = (values: ApplicationSettings): ApplicationSettings => {
+		if (form.getFieldMeta('pieceVolumeDefaults')?.isDirty) return values
+		const rest = { ...values }
+		delete rest.pieceVolumeDefaults
+		return rest
+	}
+
 	const form = useForm({
 		defaultValues: settings,
 		onSubmit: async (values) => {
 			try {
 				const nextSettings: ApplicationSettings = {
-					...values.value,
+					...withVolumeDefaultsIfEdited(values.value),
 					ingestMediaRoot: values.value.ingestMediaRoot?.trim() || '',
 					previewBaseUrl: normalizeOptionalUrl(values.value.previewBaseUrl),
 					gfxEditorBaseUrl: normalizeOptionalUrl(values.value.gfxEditorBaseUrl),
@@ -82,7 +94,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 		setTesting(true)
 		setTestMessage(null)
 		try {
-			await dispatch(updateSettings({ settings: form.state.values })).unwrap()
+			await dispatch(updateSettings({ settings: withVolumeDefaultsIfEdited(form.state.values) })).unwrap()
 			const info = await ipcAPI.getCoreConnectionInfo()
 			if (info.status === CoreConnectionStatus.CONNECTED) {
 				setTestVariant('success')
@@ -593,7 +605,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 													type="number"
 													min={0}
 													max={1}
-													step={0.05}
+													step="any"
 													style={{ maxWidth: '7rem' }}
 													value={override ?? ''}
 													placeholder={String(manifestDefault)}

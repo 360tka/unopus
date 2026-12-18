@@ -79,7 +79,10 @@ function getNextPieceRank(partId: string): number {
 }
 
 export const mutations = {
-	async create(payload: MutationPieceCreate): Promise<{ result?: Piece; error?: Error }> {
+	async create(
+		payload: MutationPieceCreate,
+		options: { preserveAbsentVolume?: boolean } = {}
+	): Promise<{ result?: Piece; error?: Error }> {
 		const { result: pieceTypeManifests } = await typeManifestMutations.read({
 			entityType: TypeManifestEntity.Piece
 		})
@@ -110,10 +113,17 @@ export const mutations = {
 			db.exec('BEGIN')
 
 			const pieceManifest = pieceTypeManifestList.find((m) => m.id === resolvedPieceType)
-			const payloadFromDefaults = payloadDefaultsForManifest(
-				pieceManifest,
-				readPieceVolumeDefaults()
-			)
+			// Copies/relocations keep the source's absent volume: only the manifest's own
+			// defaults apply (no site override, no hard fallback), as before site defaults existed.
+			let payloadFromDefaults: Record<string, string | number | boolean>
+			if (options.preserveAbsentVolume) {
+				payloadFromDefaults = {}
+				for (const field of pieceManifest?.payload ?? []) {
+					if (field.default !== undefined) payloadFromDefaults[field.id] = field.default
+				}
+			} else {
+				payloadFromDefaults = payloadDefaultsForManifest(pieceManifest, readPieceVolumeDefaults())
+			}
 			const callerPayload = payload.payload ?? {}
 			const definedCallerPayload: Record<string, string | number | boolean> = {}
 			for (const [key, value] of Object.entries(callerPayload)) {
@@ -210,16 +220,19 @@ export const mutations = {
 						targetSegmentId = targetPart.segmentId
 					}
 
-					const { result: newPiece, error: createError } = await mutations.create({
-						...sourcePiece,
-						playlistId: targetPlaylistId,
-						rundownId: targetRundownId,
-						segmentId: targetSegmentId,
-						partId: targetPartId,
-						name: `${sourcePiece.name}${!payload.preserveName ? ' Copy' : ''}`,
-						id: undefined,
-						rank: undefined
-					})
+					const { result: newPiece, error: createError } = await mutations.create(
+						{
+							...sourcePiece,
+							playlistId: targetPlaylistId,
+							rundownId: targetRundownId,
+							segmentId: targetSegmentId,
+							partId: targetPartId,
+							name: `${sourcePiece.name}${!payload.preserveName ? ' Copy' : ''}`,
+							id: undefined,
+							rank: undefined
+						},
+						{ preserveAbsentVolume: true }
+					)
 
 					if (createError) returnedError = createError
 					else result = newPiece

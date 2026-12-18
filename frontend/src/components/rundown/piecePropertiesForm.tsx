@@ -7,7 +7,6 @@ import type {
 	TypeManifest
 } from '~backend/background/interfaces'
 import { ManifestFieldType, TypeManifestEntity } from '~backend/background/interfaces'
-import { payloadDefaultsForManifest } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
@@ -567,14 +566,20 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 	const parentPart = useAppSelector((state) =>
 		state.parts.parts?.find((p) => p.id === piece.partId)
 	)
-	const volumeOverrides = useAppSelector((state) => state.settings.settings?.pieceVolumeDefaults)
 	const durationFromMediaRef = useRef<'none' | 'set' | 'clear'>('none')
 
 	const { clip, headline, content, bypass, source, other } = categorizePayloadFields(manifest)
 	/** SRC piece: `source` is the primary editorial field — show it before timing/other. */
 	const sourceAtTop = piece.pieceType === 'source'
 
-	const payloadFieldDefaults = payloadDefaultsForManifest(manifest, volumeOverrides)
+	// Persisted form defaults stay manifest-only; the site volume override is display-only
+	// (see PayloadField), so editing another field never writes a volume the user didn't pick.
+	const payloadFieldDefaults: Record<string, string | number | boolean> = {}
+	for (const field of manifest?.payload ?? []) {
+		if (field.default !== undefined) {
+			payloadFieldDefaults[field.id] = field.default
+		}
+	}
 
 	const form = useForm({
 		defaultValues: {
