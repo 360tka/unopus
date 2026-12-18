@@ -11,6 +11,8 @@ import {
 import { db } from '../db'
 import { v4 as uuid } from 'uuid'
 import { Server, Socket } from 'socket.io'
+import type { AuthenticatedSocket } from '../auth/socketAuth'
+import { forbidRundownMutation } from '../auth/roles'
 
 export function resolveManifestId(
 	requestedId: string,
@@ -205,6 +207,14 @@ export const mutations = {
 
 export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 	socket.on('typeManifests', async (action, payload, callback) => {
+		// Viewers are read-only; every non-read action (incl. deleteByEntityType) mutates manifests.
+		if (action !== IpcOperationType.Read) {
+			const denied = forbidRundownMutation((socket as AuthenticatedSocket).data.user?.role)
+			if (denied) {
+				callback(denied)
+				return
+			}
+		}
 		switch (action) {
 			case IpcOperationType.Create:
 				{

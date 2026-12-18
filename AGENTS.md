@@ -104,7 +104,7 @@ ref alone. Megarepo contract:
   (migrated to `editor`, tech-only piece visibility is no longer role-gated). Socket
   mutations go through `forbidRundownMutation`
   (`backend/src/background/auth/roles.ts`); REST routes mostly check only that a session exists —
-  **known gap**: `settings`, `typeManifests`, and `playlists` socket channels
+  **known gap**: the `playlists` socket channel
   (`registerPlaylistsHandlers` permits viewer update/delete without the guard), and
   mutation REST routes (daily-generation, weather sync, media ensure-folder) lack role
   checks. Treat any new mutation endpoint as needing an explicit role gate until those

@@ -106,16 +106,35 @@ describe('settings pieceVolumeDefaults persistence', () => {
 	})
 	afterEach(cleanup)
 
-	it('clamps, drops invalid/unknown entries and replaces (not merges) on update', async () => {
+	it('clamps, drops invalid entries, keeps unknown type ids, and replaces (not merges) on update', async () => {
 		await settingsMutations.create({ coreUrl: '127.0.0.1' })
 		let res = await settingsMutations.update({
 			pieceVolumeDefaults: { [PIECE_TYPE]: 5, ghost: 0.5, bad: 'x' as unknown as number }
 		})
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
+		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1, ghost: 0.5 })
 
 		// An update that omits the key leaves it alone.
 		res = await settingsMutations.update({ coreUrl: '127.0.0.1' })
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
+		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1, ghost: 0.5 })
+	})
+
+	it('replaces the whole map atomically: {a,b} then {c} is exactly {c}', async () => {
+		await settingsMutations.create({ pieceVolumeDefaults: { a: 0.1, b: 0.2 } })
+		const res = await settingsMutations.update({ pieceVolumeDefaults: { c: 0.3 }, coreUrl: '127.0.0.1' })
+		assert.equal(res.error, undefined)
+		assert.deepEqual(res.result?.pieceVolumeDefaults, { c: 0.3 })
+		assert.equal(res.result?.coreUrl, '127.0.0.1')
+	})
+
+	it('keeps overrides for ineligible types on create and never reads manifests on save', async () => {
+		const read = mock.method(typeManifestMutations, 'read', async () => ({ error: new Error('db down') }))
+		const created = await settingsMutations.create({ pieceVolumeDefaults: { ghost: 0.4 } })
+		assert.equal(created.error, undefined)
+		const updated = await settingsMutations.update({ pieceVolumeDefaults: { ghost: 0.4, other: 0.6 } })
+		assert.equal(updated.error, undefined)
+		assert.deepEqual(updated.result?.pieceVolumeDefaults, { ghost: 0.4, other: 0.6 })
+		assert.equal(read.mock.callCount(), 0)
+		mock.restoreAll()
 	})
 })
 
@@ -177,38 +196,5 @@ describe('copying pieces preserves an absent volume', () => {
 			{ preserveAbsentVolume: true }
 		)
 		assert.equal(src!.payload.volume, 0.7)
-	})
-})
-
-describe('settings pieceVolumeDefaults when manifests cannot be read', () => {
-	beforeEach(async () => {
-		cleanup()
-		await typeManifestMutations.create(manifest)
-	})
-	afterEach(() => {
-		mock.restoreAll()
-		cleanup()
-	})
-
-	it('aborts create and update without wiping stored overrides', async () => {
-		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.3 } })
-		mock.method(typeManifestMutations, 'read', async () => ({ error: new Error('db down') }))
-
-		const upd = await settingsMutations.update({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.4 } })
-		assert.match(String(upd.error?.message), /db down/)
-		const cre = await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.4 } })
-		assert.match(String(cre.error?.message), /db down/)
-
-		mock.restoreAll()
-		const { result } = await settingsMutations.readRaw()
-		assert.deepEqual(result?.pieceVolumeDefaults, { [PIECE_TYPE]: 0.3 })
-	})
-
-	it('leaves overrides unchanged when the update omits pieceVolumeDefaults', async () => {
-		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.3 } })
-		mock.method(typeManifestMutations, 'read', async () => ({ error: new Error('db down') }))
-		const res = await settingsMutations.update({ coreUrl: '127.0.0.1' })
-		assert.equal(res.error, undefined)
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 0.3 })
 	})
 })

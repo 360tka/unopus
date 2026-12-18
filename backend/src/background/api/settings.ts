@@ -20,7 +20,7 @@ import {
 	isValidIanaTimeZone
 } from '../dailyGenerationTime'
 import { DEFAULT_SCRIPT_CPS, normalizeScriptCps } from '../scriptReadingTime'
-import { filterToVolumePieceTypes, normalizePieceVolumeDefaults } from '../pieceVolumeDefaults'
+import { normalizePieceVolumeDefaults } from '../pieceVolumeDefaults'
 import type { IluDurationMode } from '../interfaces'
 
 /**
@@ -155,18 +155,6 @@ async function validateDailyTemplateSettings(
 	return { normalized }
 }
 
-/** Keep only overrides for piece types that exist and have a numeric `volume` field. */
-async function dropUnknownVolumePieceTypes(
-	defaults: Record<string, number> | undefined
-): Promise<{ result?: Record<string, number>; error?: Error }> {
-	const normalized = normalizePieceVolumeDefaults(defaults)
-	if (Object.keys(normalized).length === 0) return { result: normalized }
-	const { result, error } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
-	// A failed read must not look like "no manifests" - that would wipe every override.
-	if (error) return { error }
-	return { result: filterToVolumePieceTypes(normalized, Array.isArray(result) ? result : []) }
-}
-
 export const mutations = {
 	async create(
 		payload: MutationApplicationSettingsCreate
@@ -179,12 +167,11 @@ export const mutations = {
 			return { error: validationError }
 		}
 
-		const volumes = await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
-		if (volumes.error) return { error: volumes.error }
-
+		// Normalise only: eligibility (known piece type with a numeric `volume` field) is applied
+		// at use time, so stale ids stay inert instead of being pruned by a manifest read here.
 		const document = {
 			...normalized,
-			pieceVolumeDefaults: volumes.result
+			pieceVolumeDefaults: normalizePieceVolumeDefaults(normalized.pieceVolumeDefaults)
 		}
 
 		try {
@@ -262,19 +249,17 @@ export const mutations = {
 			return { error: validationError }
 		}
 
-		// Absent field = leave stored overrides untouched (skip the manifest read entirely).
+		// Absent field = leave stored overrides untouched; present = replaced wholesale (see UPDATE below).
 		const hasVolumeDefaults = Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')
-		const volumes = hasVolumeDefaults
-			? await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
-			: { result: undefined, error: undefined }
-		if (volumes.error) return { error: volumes.error }
 
 		const update: ApplicationSettings = {
 			...payload,
 			scriptCps: normalized.scriptCps,
 			iluDurationMode: normalized.iluDurationMode,
 			showPartScriptExcerpt: normalized.showPartScriptExcerpt,
-			pieceVolumeDefaults: volumes.result,
+			pieceVolumeDefaults: hasVolumeDefaults
+				? normalizePieceVolumeDefaults(payload.pieceVolumeDefaults)
+				: undefined,
 			skipStatusUnlessEditorChecked: normalized.skipStatusUnlessEditorChecked,
 			requireEditorCheckForAir: normalized.requireEditorCheckForAir,
 			ignoreCoreContentStatus: normalized.ignoreCoreContentStatus,
@@ -322,9 +307,16 @@ export const mutations = {
 		const templateId = normalized.dailyTemplateRundownId?.trim()
 
 		try {
+			// One statement: patch the other fields, then replace the volume map wholesale with
+			// json_set (json_patch would deep-merge it). No prior read decides what gets removed.
+			const patchedDocument = `(SELECT json_patch(settings.document, json(?)) FROM settings WHERE id = 'settings')`
 			const stmt = db.prepare(`
 				UPDATE settings
-				SET document = (SELECT json_patch(settings.document, json(?)) FROM settings WHERE id = 'settings')
+				SET document = ${
+					hasVolumeDefaults
+						? `json_set(${patchedDocument}, '$.pieceVolumeDefaults', json(?))`
+						: patchedDocument
+				}
 				WHERE id = 'settings';
 			`)
 
@@ -332,17 +324,7 @@ export const mutations = {
 			const clearInheritedTemplateId =
 				!explicitTemplateId && Boolean(existing?.dailyTemplateRundownId && !normalized.dailyTemplateRundownId)
 			const patch: Record<string, unknown> = { ...update }
-			if (Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')) {
-				// json_patch deep-merges objects: null each removed entry so the map is replaced, not merged.
-				const next = update.pieceVolumeDefaults ?? {}
-				const merged: Record<string, number | null> = { ...next }
-				for (const key of Object.keys(normalizePieceVolumeDefaults(existing?.pieceVolumeDefaults))) {
-					if (!(key in next)) merged[key] = null
-				}
-				patch.pieceVolumeDefaults = merged
-			} else {
-				delete patch.pieceVolumeDefaults
-			}
+			delete patch.pieceVolumeDefaults
 			if (!explicitTemplateId) {
 				delete patch.dailyTemplateRundownId
 			}
@@ -363,7 +345,9 @@ export const mutations = {
 				}
 			}
 
-			stmt.run(JSON.stringify(patch))
+			const params = [JSON.stringify(patch)]
+			if (hasVolumeDefaults) params.push(JSON.stringify(update.pieceVolumeDefaults ?? {}))
+			stmt.run(...params)
 			if (clearInheritedTemplateId && existing?.dailyTemplateRundownId) {
 				db.prepare(
 					`

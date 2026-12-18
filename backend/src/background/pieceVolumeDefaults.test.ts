@@ -3,7 +3,6 @@ import { describe, it } from 'node:test'
 import { ManifestFieldType, type TypeManifest } from './interfaces.js'
 import {
 	effectiveVolumeDefault,
-	filterToVolumePieceTypes,
 	normalizePieceVolumeDefaults,
 	payloadDefaultsForManifest
 } from './pieceVolumeDefaults.js'
@@ -43,15 +42,6 @@ describe('normalizePieceVolumeDefaults', () => {
 		assert.deepEqual(normalizePieceVolumeDefaults(undefined), {})
 		assert.deepEqual(normalizePieceVolumeDefaults([0.5]), {})
 		assert.deepEqual(normalizePieceVolumeDefaults('x'), {})
-	})
-})
-
-describe('filterToVolumePieceTypes', () => {
-	it('drops unknown types and types without a volume field', () => {
-		assert.deepEqual(
-			filterToVolumePieceTypes({ 'ilu-zaver': 0.2, wipe: 0.5, ghost: 0.5 }, [clip, noVolume]),
-			{ 'ilu-zaver': 0.2 }
-		)
 	})
 })
 

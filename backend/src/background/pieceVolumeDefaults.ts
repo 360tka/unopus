@@ -30,18 +30,6 @@ export function normalizePieceVolumeDefaults(raw: unknown): Record<string, numbe
 	return out
 }
 
-/** Drop overrides for piece types that do not have a numeric `volume` field. */
-export function filterToVolumePieceTypes(
-	defaults: Record<string, number>,
-	manifests: ReadonlyArray<Pick<TypeManifest, 'id' | 'payload'>>
-): Record<string, number> {
-	const out: Record<string, number> = {}
-	for (const m of manifests) {
-		if (m.id in defaults && hasVolumeField(m)) out[m.id] = defaults[m.id]
-	}
-	return out
-}
-
 /** Effective volume default for a piece type: site override, else manifest default, else 1. */
 export function effectiveVolumeDefault(
 	manifest: Pick<TypeManifest, 'id' | 'payload'>,
