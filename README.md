@@ -224,6 +224,10 @@ Pieces exported to Sofie use:
 
 Undefined `start` is treated as timeline position `0`, not AdLib.
 
+### PostHog (optional)
+
+Session replay + error tracking, configured via runtime `POSTHOG_*` env vars. See [docs/posthog.md](docs/posthog.md).
+
 ### Making a new release
 
 1. Merge everything for the release in main

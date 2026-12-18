@@ -28,6 +28,7 @@
 		"@types/uuid": "^11.0.0",
 		"electron-is-dev": "^3.0.0",
 		"express": "^5.2.1",
+		"posthog-node": "^6.10.3",
 		"socket.io": "^4.8.3",
 		"type-fest": "^6.0.0",
 		"uuid": "^14.0.0"

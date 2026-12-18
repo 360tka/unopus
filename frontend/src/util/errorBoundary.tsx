@@ -1,6 +1,7 @@
 import { Alert } from 'react-bootstrap'
 import { ErrorBoundary } from 'react-error-boundary'
 import { isRedirect } from '@tanstack/react-router'
+import { captureException } from '~/lib/posthog'
 
 export function MyErrorBoundary({ children }: { children: React.ReactNode }) {
 	return (
@@ -11,6 +12,7 @@ export function MyErrorBoundary({ children }: { children: React.ReactNode }) {
 				if (isRedirect(error)) {
 					throw error
 				}
+				captureException(error, { source: 'react-error-boundary' })
 			}}
 		>
 			{children}

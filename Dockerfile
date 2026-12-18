@@ -42,6 +42,27 @@ ENV DEMO_ASSETS_ROOT=/app/demo-assets-checkout
 # Build the app
 RUN yarn build
 
+# Optional PostHog source-map upload (error-tracking stack traces). Runs only when the
+# posthog_cli_token + posthog_cli_env_id build secrets are non-empty; silently skipped
+# otherwise. posthog_cli_host is optional (defaults to PostHog cloud). Secrets are
+# mounted, never stored in a layer. .map files are always removed afterwards so they
+# are never shipped in the image.
+RUN --mount=type=secret,id=posthog_cli_token \
+	--mount=type=secret,id=posthog_cli_env_id \
+	--mount=type=secret,id=posthog_cli_host \
+	set -e; \
+	T="$(cat /run/secrets/posthog_cli_token 2>/dev/null || true)"; \
+	E="$(cat /run/secrets/posthog_cli_env_id 2>/dev/null || true)"; \
+	H="$(cat /run/secrets/posthog_cli_host 2>/dev/null || true)"; \
+	if [ -n "$T" ] && [ -n "$E" ]; then \
+		export POSTHOG_CLI_TOKEN="$T" POSTHOG_CLI_ENV_ID="$E"; \
+		[ -n "$H" ] && export POSTHOG_CLI_HOST="$H"; \
+		npx --yes @posthog/cli@latest sourcemap inject --directory frontend/dist \
+		&& npx --yes @posthog/cli@latest sourcemap upload --directory frontend/dist \
+		|| echo "WARNING: PostHog source map upload failed (non-fatal)"; \
+	fi; \
+	find frontend/dist -name '*.map' -type f -delete
+
 RUN mkdir -p /app/data /app/ingest && chown -R node:node /app/data /app/ingest /app/demo-assets-checkout
 
 USER node
