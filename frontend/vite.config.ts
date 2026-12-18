@@ -6,6 +6,11 @@ import { TanStackRouterVite } from '@tanstack/router-plugin/vite'
 // https://vite.dev/config/
 export default defineConfig({
 	base: './',
+	build: {
+		// 'hidden': emit .map files without a sourceMappingURL comment. They are only
+		// consumed by the optional PostHog upload (see Dockerfile) and never shipped.
+		sourcemap: 'hidden'
+	},
 	resolve: {
 		alias: {
 			'~': path.resolve(__dirname, './src/'),

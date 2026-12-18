@@ -21,6 +21,7 @@ import { registerEditsRoutes } from './routes/edits'
 import { registerMediaRoutes } from './routes/media'
 import { registerReadinessRoutes } from './routes/readiness'
 import { registerCoreDiagnosticsRoutes } from './routes/coreDiagnostics'
+import { captureServerException } from './background/posthogConfig'
 import { registerConfigRoutes } from './routes/config'
 import { registerDailyGenerationRoutes } from './routes/dailyGeneration'
 import { registerWeatherRoutes } from './routes/weather'
@@ -35,7 +36,7 @@ import {
 
 const frontendPath = path.resolve(__dirname, '../../frontend/dist')
 
-const PUBLIC_API_PREFIXES = ['/api/auth/login']
+const PUBLIC_API_PREFIXES = ['/api/auth/login', '/api/client-config']
 
 /** SSE clients of the GFX editor page (`/events`) — get a reload nudge on file changes. */
 const gfxEditorEventClients = new Set<Response>()
@@ -334,6 +335,22 @@ export async function initSocketServer(port: number = 3010) {
 					next(err)
 				}
 			})
+		})
+
+		// Central error handler (4-arg signature required by Express).
+		app.use((err: unknown, req: express.Request, res: Response, next: express.NextFunction) => {
+			const status =
+				typeof (err as { status?: unknown })?.status === 'number'
+					? (err as { status: number }).status
+					: 500
+			// 4xx (bad JSON bodies, etc.) are client mistakes, not server errors.
+			if (status >= 500) captureServerException(err, { path: req.path, method: req.method })
+			if (res.headersSent) {
+				next(err)
+				return
+			}
+			if (status >= 500) console.error(err)
+			res.status(status).json({ error: status >= 500 ? 'Internal server error' : 'Bad request' })
 		})
 
 		server.listen(port, () => {

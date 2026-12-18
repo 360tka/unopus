@@ -1,6 +1,7 @@
 'use strict'
 
 import { initializeDefaults as initializeSettingsDefaults } from './background/api/settings'
+import { initPosthogServer, shutdownPosthogServer } from './background/posthogConfig'
 import { ControlAPI } from './background'
 
 /**
@@ -10,6 +11,13 @@ async function startRundownEditorServer() {
 	const portNumber: number | undefined = process.env.PORT
 		? parseInt(process.env.PORT, 10)
 		: undefined
+
+	initPosthogServer()
+	for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+		process.once(signal, () => {
+			void shutdownPosthogServer().finally(() => process.exit(0))
+		})
+	}
 
 	await initializeSettingsDefaults()
 

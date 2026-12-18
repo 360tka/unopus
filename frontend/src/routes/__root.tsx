@@ -7,6 +7,7 @@ import { useAppDispatch, useAppSelector } from '~/store/app'
 import { initStore } from '~/store/init'
 import { MyErrorBoundary } from '~/util/errorBoundary'
 import { checkAuth } from '~/store/auth'
+import { syncPosthogUser } from '~/lib/posthog'
 
 export const Route = createRootRouteWithContext<{
 	store: typeof store
@@ -28,6 +29,7 @@ function RootRoute() {
 	// TODO: this is a hack to get the store to initialize
 	// It should be done in a better way, but this is a quick port of the old code
 	const authStatus = useAppSelector((s) => s.auth.status)
+	const authUser = useAppSelector((s) => s.auth.user)
 	const storeInitializedRef = useRef(false)
 
 	useEffect(() => {
@@ -36,6 +38,11 @@ function RootRoute() {
 			storeInitializedRef.current = true
 		}
 	}, [appDispatch, authStatus])
+
+	useEffect(() => {
+		if (authStatus === 'authenticated') syncPosthogUser(authUser)
+		else if (authStatus === 'unauthenticated') syncPosthogUser(null)
+	}, [authStatus, authUser])
 
 	return (
 		<>
