@@ -22,6 +22,8 @@ import type { AuthenticatedSocket } from '../auth/socketAuth'
 import type { SessionUser } from '../auth/types'
 import { forbidRundownMutation } from '../auth/roles'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
+import { payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { resolveSourceEnabled, trimSourceText } from '../sourcePayload'
 import { spliceReorder, resolveReorderTargetIndex } from '../util'
 import { encodeJsonMergePatchClears } from '../jsonMergePatch'
@@ -108,11 +110,10 @@ export const mutations = {
 			db.exec('BEGIN')
 
 			const pieceManifest = pieceTypeManifestList.find((m) => m.id === resolvedPieceType)
-			const payloadFromDefaults: Record<string, string | number | boolean> = {}
-			for (const field of pieceManifest?.payload ?? []) {
-				if (field.default === undefined) continue
-				payloadFromDefaults[field.id] = field.default
-			}
+			const payloadFromDefaults = payloadDefaultsForManifest(
+				pieceManifest,
+				readPieceVolumeDefaults()
+			)
 			const callerPayload = payload.payload ?? {}
 			const definedCallerPayload: Record<string, string | number | boolean> = {}
 			for (const [key, value] of Object.entries(callerPayload)) {

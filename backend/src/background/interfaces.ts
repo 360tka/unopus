@@ -413,6 +413,12 @@ export interface ApplicationSettings {
 	 */
 	showPartScriptExcerpt?: boolean
 	/**
+	 * Site-wide default clip volume (0–1) per piece type id, for piece types whose manifest
+	 * has a numeric `volume` payload field. Overrides the manifest `default` when a NEW piece
+	 * is created; existing pieces are unaffected. Absent key = use the manifest default.
+	 */
+	pieceVolumeDefaults?: Record<string, number>
+	/**
 	 * When true, skipped parts/pieces show a Skipped status unless `editorChecked` is set.
 	 * When false, skip never invents a status badge from skip alone.
 	 */

@@ -16,6 +16,8 @@ import {
 	TypeManifestEntity,
 	type DefaultPieceTemplate
 } from '../interfaces'
+import { payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
 import {
 	findTypeManifest,
@@ -316,12 +318,10 @@ export const mutations = {
 
 						const pieceManifest = findTypeManifest(pieceManifestList, template.pieceType)
 						const resolvedPieceType = pieceManifest?.id ?? template.pieceType
-						const payloadFromDefaults: Record<string, string | number | boolean> = {}
-						for (const field of pieceManifest?.payload ?? []) {
-							if (field.default !== undefined) {
-								payloadFromDefaults[field.id] = field.default
-							}
-						}
+						const payloadFromDefaults = payloadDefaultsForManifest(
+							pieceManifest,
+							readPieceVolumeDefaults()
+						)
 
 						const { result: createdPiece, error: pieceError } = await piecesMutations.create({
 							playlistId: part.playlistId,

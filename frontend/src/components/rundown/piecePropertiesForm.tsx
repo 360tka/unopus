@@ -7,6 +7,7 @@ import type {
 	TypeManifest
 } from '~backend/background/interfaces'
 import { ManifestFieldType, TypeManifestEntity } from '~backend/background/interfaces'
+import { payloadDefaultsForManifest } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
@@ -214,6 +215,11 @@ function PayloadField({
 	piece: Piece
 	durationFromMediaRef: React.MutableRefObject<'none' | 'set' | 'clear'>
 }) {
+	const siteVolumeDefault = useAppSelector(
+		(state) => state.settings.settings?.pieceVolumeDefaults?.[piece.pieceType]
+	)
+	const volumeFallback =
+		siteVolumeDefault ?? (typeof fieldInfo.default === 'number' ? fieldInfo.default : 1)
 	return (
 		<form.Field
 			key={`payload.${fieldInfo.id}`}
@@ -322,9 +328,7 @@ function PayloadField({
 										value={
 											typeof field.state.value === 'number' && Number.isFinite(field.state.value)
 												? Math.min(1, Math.max(0, field.state.value))
-												: typeof fieldInfo.default === 'number'
-													? fieldInfo.default
-													: 0.5
+												: volumeFallback
 										}
 										onBlur={field.handleBlur}
 										onChange={(e) => field.handleChange(Number(e.target.value))}
@@ -563,18 +567,14 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 	const parentPart = useAppSelector((state) =>
 		state.parts.parts?.find((p) => p.id === piece.partId)
 	)
+	const volumeOverrides = useAppSelector((state) => state.settings.settings?.pieceVolumeDefaults)
 	const durationFromMediaRef = useRef<'none' | 'set' | 'clear'>('none')
 
 	const { clip, headline, content, bypass, source, other } = categorizePayloadFields(manifest)
 	/** SRC piece: `source` is the primary editorial field — show it before timing/other. */
 	const sourceAtTop = piece.pieceType === 'source'
 
-	const payloadFieldDefaults: Record<string, string | number | boolean> = {}
-	for (const field of manifest?.payload ?? []) {
-		if (field.default !== undefined) {
-			payloadFieldDefaults[field.id] = field.default
-		}
-	}
+	const payloadFieldDefaults = payloadDefaultsForManifest(manifest, volumeOverrides)
 
 	const form = useForm({
 		defaultValues: {

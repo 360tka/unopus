@@ -2,7 +2,8 @@ import { useForm } from '@tanstack/react-form'
 import { useState } from 'react'
 import { Alert, Button, ButtonGroup, Form } from 'react-bootstrap'
 import type { ApplicationSettings } from '~backend/background/interfaces'
-import { CoreConnectionStatus } from '~backend/background/interfaces'
+import { CoreConnectionStatus, TypeManifestEntity } from '~backend/background/interfaces'
+import { effectiveVolumeDefault, hasVolumeField } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { updateSettings } from '~/store/settings'
@@ -35,6 +36,10 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 	const connectionStatus = useAppSelector((s) => s.coreConnectionStatus)
 	const rundowns = useAppSelector((s) => s.rundowns)
 	const templateRundowns = rundowns.filter((rundown) => rundown.isTemplate)
+	const pieceManifests = useAppSelector((s) => s.typeManifests.manifests)
+	const volumePieceTypes = (pieceManifests ?? []).filter(
+		(m) => m.entityType === TypeManifestEntity.Piece && hasVolumeField(m)
+	)
 	const [testMessage, setTestMessage] = useState<string | null>(null)
 	const [testVariant, setTestVariant] = useState<'success' | 'danger'>('success')
 	const [testing, setTesting] = useState(false)
@@ -551,6 +556,78 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 							<FieldInfo field={field} />
 						</>
 					)}
+				/>
+
+				<form.Field
+					name="pieceVolumeDefaults"
+					children={(field) => {
+						const overrides = field.state.value ?? {}
+						return (
+							<>
+								<Form.Group className="mb-3">
+									<Form.Label>{friendlyLabel('pieceVolumeDefaults')}</Form.Label>
+									<Form.Text className="d-block text-muted mb-2">
+										Volume (0–1) written into NEW clips of each type. Leave empty to use the
+										type&apos;s built-in default (shown as the placeholder). Existing pieces are
+										not changed.
+									</Form.Text>
+									{volumePieceTypes.length === 0 && (
+										<Form.Text className="text-muted">
+											No piece types with a volume field.
+										</Form.Text>
+									)}
+									{volumePieceTypes.map((pt) => {
+										const manifestDefault = effectiveVolumeDefault(pt, undefined)
+										const override = overrides[pt.id]
+										return (
+											<div key={pt.id} className="d-flex align-items-center gap-2 mb-1">
+												<Form.Label
+													htmlFor={`pieceVolumeDefaults-${pt.id}`}
+													className="mb-0"
+													style={{ minWidth: '12rem' }}
+												>
+													{pt.name || pt.id}
+												</Form.Label>
+												<Form.Control
+													id={`pieceVolumeDefaults-${pt.id}`}
+													type="number"
+													min={0}
+													max={1}
+													step={0.05}
+													style={{ maxWidth: '7rem' }}
+													value={override ?? ''}
+													placeholder={String(manifestDefault)}
+													onBlur={field.handleBlur}
+													onChange={(e) => {
+														const next = { ...overrides }
+														const raw = e.target.value
+														const n = Number(raw)
+														if (raw === '' || !Number.isFinite(n)) delete next[pt.id]
+														else next[pt.id] = Math.min(1, Math.max(0, n))
+														field.handleChange(next)
+													}}
+												/>
+												<Button
+													type="button"
+													size="sm"
+													variant="outline-secondary"
+													disabled={override === undefined}
+													onClick={() => {
+														const next = { ...overrides }
+														delete next[pt.id]
+														field.handleChange(next)
+													}}
+												>
+													Reset to {manifestDefault}
+												</Button>
+											</div>
+										)
+									})}
+								</Form.Group>
+								<FieldInfo field={field} />
+							</>
+						)
+					}}
 				/>
 
 				<form.Field

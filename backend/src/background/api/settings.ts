@@ -20,6 +20,7 @@ import {
 	isValidIanaTimeZone
 } from '../dailyGenerationTime'
 import { DEFAULT_SCRIPT_CPS, normalizeScriptCps } from '../scriptReadingTime'
+import { filterToVolumePieceTypes, normalizePieceVolumeDefaults } from '../pieceVolumeDefaults'
 import type { IluDurationMode } from '../interfaces'
 
 /**
@@ -45,6 +46,7 @@ function normalizeEditorSettings(settings: ApplicationSettings): ApplicationSett
 	normalized.requireEditorCheckForAir = Boolean(normalized.requireEditorCheckForAir)
 	normalized.ignoreCoreContentStatus = Boolean(normalized.ignoreCoreContentStatus)
 	normalized.showPartScriptExcerpt = normalized.showPartScriptExcerpt !== false
+	normalized.pieceVolumeDefaults = normalizePieceVolumeDefaults(normalized.pieceVolumeDefaults)
 
 	return normalized
 }
@@ -153,6 +155,16 @@ async function validateDailyTemplateSettings(
 	return { normalized }
 }
 
+/** Keep only overrides for piece types that exist and have a numeric `volume` field. */
+async function dropUnknownVolumePieceTypes(
+	defaults: Record<string, number> | undefined
+): Promise<Record<string, number>> {
+	const normalized = normalizePieceVolumeDefaults(defaults)
+	if (Object.keys(normalized).length === 0) return normalized
+	const { result } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
+	return filterToVolumePieceTypes(normalized, Array.isArray(result) ? result : [])
+}
+
 export const mutations = {
 	async create(
 		payload: MutationApplicationSettingsCreate
@@ -166,7 +178,8 @@ export const mutations = {
 		}
 
 		const document = {
-			...normalized
+			...normalized,
+			pieceVolumeDefaults: await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults)
 		}
 
 		try {
@@ -249,6 +262,7 @@ export const mutations = {
 			scriptCps: normalized.scriptCps,
 			iluDurationMode: normalized.iluDurationMode,
 			showPartScriptExcerpt: normalized.showPartScriptExcerpt,
+			pieceVolumeDefaults: await dropUnknownVolumePieceTypes(normalized.pieceVolumeDefaults),
 			skipStatusUnlessEditorChecked: normalized.skipStatusUnlessEditorChecked,
 			requireEditorCheckForAir: normalized.requireEditorCheckForAir,
 			ignoreCoreContentStatus: normalized.ignoreCoreContentStatus,
@@ -306,6 +320,17 @@ export const mutations = {
 			const clearInheritedTemplateId =
 				!explicitTemplateId && Boolean(existing?.dailyTemplateRundownId && !normalized.dailyTemplateRundownId)
 			const patch: Record<string, unknown> = { ...update }
+			if (Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')) {
+				// json_patch deep-merges objects: null each removed entry so the map is replaced, not merged.
+				const next = update.pieceVolumeDefaults ?? {}
+				const merged: Record<string, number | null> = { ...next }
+				for (const key of Object.keys(normalizePieceVolumeDefaults(existing?.pieceVolumeDefaults))) {
+					if (!(key in next)) merged[key] = null
+				}
+				patch.pieceVolumeDefaults = merged
+			} else {
+				delete patch.pieceVolumeDefaults
+			}
 			if (!explicitTemplateId) {
 				delete patch.dailyTemplateRundownId
 			}
@@ -448,6 +473,7 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
 	scriptCps: DEFAULT_SCRIPT_CPS,
 	iluDurationMode: 'auto',
 	showPartScriptExcerpt: true,
+	pieceVolumeDefaults: {},
 	skipStatusUnlessEditorChecked: true,
 	requireEditorCheckForAir: false,
 	ignoreCoreContentStatus: false
