@@ -118,8 +118,12 @@ describe('segment preset materialization', () => {
 
 			const closing = expectParts('zaver-avizo')
 			assert.equal(closing.length, 2)
-			assert.deepEqual(pieceTypes(closing[0]), ['ilu-zaver', 'l3d-odporucanie', 'camera', 'wipe'])
+			assert.deepEqual(pieceTypes(closing[0]), ['ilu-zaver', 'l3d-odporucanie', 'camera', 'wipe', 'bg-loop'])
 			assert.deepEqual(pieceTypes(closing[1]), ['outro'])
+			assert.equal(
+				piecesForPart(closing[0].id).find((piece) => piece.pieceType === 'bg-loop')?.payload?.fileName,
+				'loops/zaver_loop.mov'
+			)
 			assert.equal(piecesForPart(closing[1].id)[0]?.payload?.fileName, 'assets/outro.mov')
 
 			const openingSegment = byType.get('opening')
