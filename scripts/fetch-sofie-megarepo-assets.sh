@@ -17,11 +17,10 @@ DEST="${1:-${GITHUB_WORKSPACE:-.}/.sofie-assets}"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 
-# Immutable pin: editorial LED Background bg-loop assets (sofie#92 head;
-# re-pin to the merge commit after sofie#92 merges).
+# Immutable pin: editorial LED Background bg-loop assets (sofie#92 merge commit).
 # Bump SHA + checksums together.
 # Reject mutable overrides (main, tags, short SHAs). Only a full 40-char commit SHA is allowed.
-PINNED_SOFIE_ASSETS_REF="8cf66c3b7d8168be8d895ed5ba4d22d53d55ee82"
+PINNED_SOFIE_ASSETS_REF="4bf1d0014f9e3e4f16d6a559d5b67d0564595253"
 SOFIE_ASSETS_REF="${SOFIE_ASSETS_REF:-$PINNED_SOFIE_ASSETS_REF}"
 if [[ ! "$SOFIE_ASSETS_REF" =~ ^[0-9a-f]{40}$ ]]; then
 	echo "SOFIE_ASSETS_REF must be a full 40-char lowercase commit SHA (got: ${SOFIE_ASSETS_REF})" >&2
