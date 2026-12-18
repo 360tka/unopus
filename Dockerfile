@@ -43,7 +43,9 @@ ENV DEMO_ASSETS_ROOT=/app/demo-assets-checkout
 RUN yarn build
 
 # Optional PostHog source-map upload (readable error-tracking stack traces), with
-# hog — the PostHog CLI (posthog-cli is deprecated). Runs only when the
+# hog — the PostHog CLI (posthog-cli is deprecated), pinned and installed with
+# --ignore-scripts (its binary ships as a platform optionalDependency, no install
+# scripts needed). Runs only when the
 # posthog_sourcemap_api_key (personal API key, scope error_tracking:write) and
 # posthog_project_id build secrets are non-empty; skipped otherwise. Secrets are
 # mounted, never stored in a layer. An upload failure never fails the build, and
@@ -56,9 +58,12 @@ RUN --mount=type=secret,id=posthog_sourcemap_api_key \
 	if [ -n "$K" ] && [ -n "$P" ]; then \
 		export HOG_PERSONAL_API_KEY="$K" HOG_PROJECT_ID="$P" HOG_HOST="https://eu.posthog.com"; \
 		REL="--release-name rundown-editor --release-version $RELEASE_VERSION"; \
-		npx --yes hog@1 error-tracking inject frontend/dist $REL \
-		&& npx --yes hog@1 error-tracking upload frontend/dist --kind js --delete-after $REL \
+		HOG=/tmp/hog/node_modules/.bin/hog; \
+		{ npm install --ignore-scripts --no-save --no-audit --no-fund --prefix /tmp/hog hog@1.3.4 \
+		&& "$HOG" error-tracking inject frontend/dist $REL \
+		&& "$HOG" error-tracking upload frontend/dist --kind js --delete-after $REL; } \
 		|| echo "WARNING: PostHog source map upload failed (non-fatal)"; \
+		rm -rf /tmp/hog; \
 	fi; \
 	find frontend/dist -name '*.map' -type f -delete
 
