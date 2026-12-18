@@ -87,6 +87,7 @@ describe('segment preset materialization', () => {
 			)
 			assert.ok(pieceTypes(headlines[0]).includes('bg-music'))
 			assert.ok(!pieceTypes(headlines[1]).includes('bg-music'))
+			for (const part of headlines) assert.ok(pieceTypes(part).includes('pod-headline'))
 
 			const intro = expectParts('opening')
 			assert.deepEqual(
