@@ -9,6 +9,7 @@ import {
 	TypeManifestEntity
 } from '../interfaces'
 import { db } from '../db'
+import { dropPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { v4 as uuid } from 'uuid'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
@@ -23,6 +24,18 @@ export function resolveManifestId(
 
 	const normalized = requestedId.toLowerCase()
 	return manifests.find((m) => m.id.toLowerCase() === normalized)?.id
+}
+
+/** Run `fn` atomically (synchronous body, so no other statement can interleave). */
+function inTransaction(fn: () => void): void {
+	db.exec('BEGIN')
+	try {
+		fn()
+		db.exec('COMMIT')
+	} catch (e) {
+		db.exec('ROLLBACK')
+		throw e
+	}
 }
 
 function mapRow(document: DBTypeManifest): TypeManifest {
@@ -158,14 +171,19 @@ export const mutations = {
 			WHERE id = ? AND entityType = ?;
 		`)
 
-			const result = stmt.run(
-				JSON.stringify(document),
-				nextId,
-				nextEntityType,
-				payload.id,
-				currentEntityType
-			)
-			if (result.changes === 0) throw new Error('No rows were updated')
+			inTransaction(() => {
+				const result = stmt.run(
+					JSON.stringify(document),
+					nextId,
+					nextEntityType,
+					payload.id,
+					currentEntityType
+				)
+				if (result.changes === 0) throw new Error('No rows were updated')
+				if (currentEntityType === TypeManifestEntity.Piece && nextId !== payload.id) {
+					dropPieceVolumeDefaults([payload.id])
+				}
+			})
 
 			return this.readOne(nextId, nextEntityType)
 		} catch (e) {
@@ -181,7 +199,10 @@ export const mutations = {
 				WHERE id = ? AND entityType = ?;
 			`)
 
-			stmt.run(payload.id, payload.entityType)
+			inTransaction(() => {
+				stmt.run(payload.id, payload.entityType)
+				if (payload.entityType === TypeManifestEntity.Piece) dropPieceVolumeDefaults([payload.id])
+			})
 			return {}
 		} catch (e) {
 			console.error(e)
@@ -196,7 +217,10 @@ export const mutations = {
 				WHERE entityType = ?;
 			`)
 
-			stmt.run(entityType)
+			inTransaction(() => {
+				stmt.run(entityType)
+				if (entityType === TypeManifestEntity.Piece) dropPieceVolumeDefaults('all')
+			})
 			return {}
 		} catch (e) {
 			console.error(e)

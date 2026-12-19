@@ -14,6 +14,7 @@ import './typesForm.scss'
 import { useToasts } from '~/components/toasts/useToasts'
 import { TypeManifestForm } from './typeManifestForm'
 import { DropImportZone } from '~/components/files/dropImportZone'
+import { errorMessage } from '~/lib/errorMessage'
 
 export function TypeManifestsForm({
 	typeManifests,
@@ -87,7 +88,7 @@ export function TypeManifestsForm({
 			console.error(e)
 			toasts.show({
 				headerContent: `Import ${title}`,
-				bodyContent: e instanceof Error ? e.message : 'Import failed'
+				bodyContent: errorMessage(e, 'Import failed')
 			})
 		}
 	}
@@ -111,7 +112,7 @@ export function TypeManifestsForm({
 			console.error(e)
 			toasts.show({
 				headerContent: `Delete ${title}`,
-				bodyContent: e instanceof Error ? e.message : 'Delete failed'
+				bodyContent: errorMessage(e, 'Delete failed')
 			})
 		} finally {
 			setDeletingAll(false)

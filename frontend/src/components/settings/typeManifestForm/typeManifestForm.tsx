@@ -10,6 +10,7 @@ import { updateTypeManifest, removeTypeManifest } from '~/store/typeManifest'
 import type { TypeManifest, PayloadManifest } from '~backend/background/interfaces'
 import { ManifestFieldType } from '~backend/background/interfaces'
 import { maxLengthExcludesAllOptions } from '~/util/payloadMaxLength'
+import { errorMessage } from '~/lib/errorMessage'
 
 // Generic type manifest form
 export function TypeManifestForm({
@@ -52,7 +53,7 @@ export function TypeManifestForm({
 				console.error(e)
 				toasts.show({
 					headerContent: 'Saving type',
-					bodyContent: e instanceof Error ? e.message : 'Unexpected error'
+					bodyContent: errorMessage(e, 'Unexpected error')
 				})
 			}
 		}

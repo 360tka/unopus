@@ -152,24 +152,53 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 		}
 	})
 
-	it('fails a preset part create before inserting the part', async () => {
-		const mute = mock.method(console, 'error', () => undefined)
-		const { result, error } = await partsMutations.create({
+	it('fails a preset part create before inserting the part, and succeeds once settings are valid', async () => {
+		const PART_TYPE = 'vol-test-parttype'
+		await typeManifestMutations.create({
+			id: PART_TYPE,
+			entityType: TypeManifestEntity.Part,
+			name: 'Vol test part',
+			payload: []
+		} as unknown as TypeManifest)
+		const presetPart = {
 			playlistId: null,
 			rundownId: RUNDOWN,
 			segmentId: SEGMENT,
 			id: 'vol-test-preset-part',
 			name: 'preset',
+			partType: PART_TYPE,
 			fromPreset: true,
 			presetPieces: [{ pieceType: PIECE_TYPE }]
-		} as never)
-		mute.mock.restore()
-		assert.equal(result, undefined)
-		assert.ok(error)
-		const n = db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE id = 'vol-test-preset-part'`).get() as {
-			n: number
+		} as never
+		const partCount = () =>
+			(
+				db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE id = 'vol-test-preset-part'`).get() as {
+					n: number
+				}
+			).n
+		const mute = mock.method(console, 'error', () => undefined)
+		try {
+			const failed = await partsMutations.create(presetPart)
+			assert.equal(failed.result, undefined)
+			assert.ok(failed.error)
+			assert.notEqual(failed.error.message, 'No part type manifests exist')
+			assert.ok(mute.mock.callCount() > 0, 'settings read error was logged')
+			assert.equal(partCount(), 0)
+
+			db.prepare(`DELETE FROM settings WHERE id = 'settings'`).run()
+			const ok = await partsMutations.create(presetPart)
+			assert.equal(ok.error, undefined)
+			assert.equal(partCount(), 1)
+			const n = db
+				.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = 'vol-test-preset-part'`)
+				.get() as { n: number }
+			assert.equal(n.n, 1)
+		} finally {
+			mute.mock.restore()
+			db.prepare(`DELETE FROM pieces WHERE partId = 'vol-test-preset-part'`).run()
+			db.prepare(`DELETE FROM parts WHERE id = 'vol-test-preset-part'`).run()
+			db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(PART_TYPE)
 		}
-		assert.equal(n.n, 0)
 	})
 })
 
@@ -209,6 +238,57 @@ describe('settings pieceVolumeDefaults persistence', () => {
 		assert.deepEqual(updated.result?.pieceVolumeDefaults, { ghost: 0.4, other: 0.6 })
 		assert.equal(read.mock.callCount(), 0)
 		mock.restoreAll()
+	})
+})
+
+describe('site overrides are dropped when their piece type goes away', () => {
+	const OTHER = 'vol-test-other'
+	const seed = async () => {
+		await typeManifestMutations.create(manifest)
+		await typeManifestMutations.create({ ...manifest, id: OTHER } as unknown as TypeManifest)
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 } })
+	}
+	const overrides = () =>
+		(
+			JSON.parse(
+				(db.prepare(`SELECT document FROM settings WHERE id = 'settings'`).get() as { document: string })
+					.document
+			) as { pieceVolumeDefaults: Record<string, number> }
+		).pieceVolumeDefaults
+	beforeEach(async () => {
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(OTHER)
+		await seed()
+	})
+	afterEach(() => {
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(OTHER)
+	})
+
+	it('single delete removes only that type override', async () => {
+		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Piece })
+		assert.deepEqual(overrides(), { [OTHER]: 0.3, ghost: 0.4 })
+	})
+
+	it('deleting a non-piece manifest with the same id keeps the override', async () => {
+		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Part })
+		assert.deepEqual(overrides(), { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 })
+	})
+
+	it('delete-all of piece types clears the map', async () => {
+		await typeManifestMutations.deleteByEntityType(TypeManifestEntity.Piece)
+		assert.deepEqual(overrides(), {})
+	})
+
+	it('renaming a piece type drops the old id override', async () => {
+		const { error } = await typeManifestMutations.update({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			update: { ...manifest, id: 'vol-test-renamed' }
+		} as never)
+		db.prepare(`DELETE FROM typeManifests WHERE id = 'vol-test-renamed'`).run()
+		assert.equal(error, undefined)
+		assert.deepEqual(overrides(), { [OTHER]: 0.3, ghost: 0.4 })
 	})
 })
 

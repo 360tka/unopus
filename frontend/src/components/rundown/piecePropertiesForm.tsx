@@ -224,7 +224,14 @@ function PayloadField({
 			key={`payload.${fieldInfo.id}`}
 			name={`payload.${fieldInfo.id}`}
 			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			children={(field: any) => (
+			children={(field: any) => {
+				// Untouched with nothing stored: the form value is only the manifest seed, so show
+				// the effective (site) default. Submission still uses the seeded value.
+				const shownVolume =
+					piece.payload?.volume === undefined && !field.state.meta.isDirty
+						? volumeFallback
+						: field.state.value
+				return (
 				<>
 					<Form.Group className="mb-3">
 						<Form.Label htmlFor={field.name}>{fieldInfo.label}:</Form.Label>
@@ -325,8 +332,8 @@ function PayloadField({
 										max={1}
 										step={0.05}
 										value={
-											typeof field.state.value === 'number' && Number.isFinite(field.state.value)
-												? Math.min(1, Math.max(0, field.state.value))
+											typeof shownVolume === 'number' && Number.isFinite(shownVolume)
+												? Math.min(1, Math.max(0, shownVolume))
 												: volumeFallback
 										}
 										onBlur={field.handleBlur}
@@ -344,11 +351,9 @@ function PayloadField({
 										step={0.05}
 										style={{ maxWidth: '6rem' }}
 										value={
-											field.state.value === undefined ||
-											field.state.value === null ||
-											field.state.value === ''
+											shownVolume === undefined || shownVolume === null || shownVolume === ''
 												? ''
-												: Number(field.state.value)
+												: Number(shownVolume)
 										}
 										onBlur={field.handleBlur}
 										onChange={(e) => {
@@ -470,7 +475,8 @@ function PayloadField({
 					</Form.Group>
 					<FieldInfo field={field} />
 				</>
-			)}
+				)
+			}}
 		/>
 	)
 }
