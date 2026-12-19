@@ -1,6 +1,7 @@
 import { Button, Form, Modal } from 'react-bootstrap'
 import { useState } from 'react'
 import { ipcAPI } from '~/lib/IPC'
+import { assertSettingsAck, errorMessage } from '~/lib/errorMessage'
 import { useToasts } from '../toasts/useToasts'
 
 export function ReloadTypeManifestsButton() {
@@ -13,7 +14,7 @@ export function ReloadTypeManifestsButton() {
 		if (loading) return
 		setLoading(true)
 		try {
-			await ipcAPI.reloadTypeManifests({ removeOrphans })
+			assertSettingsAck(await ipcAPI.reloadTypeManifests({ removeOrphans }))
 			setShowConfirm(false)
 			toasts.show({
 				headerContent: 'Type manifests reloaded',
@@ -26,7 +27,7 @@ export function ReloadTypeManifestsButton() {
 			console.error('Error reloading type manifests:', error)
 			toasts.show({
 				headerContent: 'Reload failed',
-				bodyContent: (error as Error).message
+				bodyContent: errorMessage(error, 'Unknown error')
 			})
 		} finally {
 			setLoading(false)

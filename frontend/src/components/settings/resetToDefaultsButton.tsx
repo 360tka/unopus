@@ -1,9 +1,12 @@
 import { Button, Modal } from 'react-bootstrap'
 import { useState } from 'react'
 import { ipcAPI } from '~/lib/IPC'
+import { assertSettingsAck, errorMessage } from '~/lib/errorMessage'
+import { useToasts } from '../toasts/useToasts'
 
 export function ResetToDefaults() {
 	const [showDelete, setShowDelete] = useState(false)
+	const toasts = useToasts()
 	const handleDeleteClose = () => setShowDelete(false)
 
 	const deletePart = (e: React.MouseEvent) => {
@@ -15,12 +18,13 @@ export function ResetToDefaults() {
 	const performDeletePart = () => {
 		ipcAPI
 			.resetSettings()
-			.then(() => {
-				console.log('reset settings')
+			.then((ack) => {
+				assertSettingsAck(ack)
 				window.location.reload()
 			})
 			.catch((e) => {
 				console.error('Error resetting settings:', e)
+				toasts.show({ headerContent: 'Reset failed', bodyContent: errorMessage(e, 'Unknown error') })
 			})
 	}
 

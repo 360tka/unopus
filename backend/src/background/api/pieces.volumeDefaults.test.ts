@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { db } from '../db.js'
 import { ManifestFieldType, TypeManifestEntity, type TypeManifest } from '../interfaces.js'
 import { mutations as settingsMutations } from './settings.js'
-import { mutations as typeManifestMutations } from './typeManifests.js'
+import { mutations as typeManifestMutations, registerTypeManifestsHandlers } from './typeManifests.js'
 import { mutations as piecesMutations } from './pieces.js'
 import { mutations as partsMutations } from './parts.js'
 import { registerSettingsHandlers } from './settings.js'
@@ -213,35 +213,54 @@ describe('settings pieceVolumeDefaults persistence', () => {
 	})
 	afterEach(cleanup)
 
-	it('clamps, drops invalid entries, keeps unknown type ids, and replaces (not merges) on update', async () => {
+	it('clamps, drops invalid entries and ids with no Piece manifest, and leaves the map alone when omitted', async () => {
 		await settingsMutations.create({ coreUrl: '127.0.0.1' })
 		let res = await settingsMutations.update({
 			pieceVolumeDefaults: { [PIECE_TYPE]: 5, ghost: 0.5, bad: 'x' as unknown as number }
 		})
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1, ghost: 0.5 })
+		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
 
 		// An update that omits the key leaves it alone.
 		res = await settingsMutations.update({ coreUrl: '127.0.0.1' })
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1, ghost: 0.5 })
+		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
 	})
 
 	it('replaces the whole map atomically: {a,b} then {c} is exactly {c}', async () => {
-		await settingsMutations.create({ pieceVolumeDefaults: { a: 0.1, b: 0.2 } })
-		const res = await settingsMutations.update({ pieceVolumeDefaults: { c: 0.3 }, coreUrl: '127.0.0.1' })
-		assert.equal(res.error, undefined)
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { c: 0.3 })
-		assert.equal(res.result?.coreUrl, '127.0.0.1')
+		const [a, b, c] = ['vol-test-a', 'vol-test-b', 'vol-test-c']
+		const ids = [a, b, c]
+		for (const id of ids) await typeManifestMutations.create({ ...manifest, id } as unknown as TypeManifest)
+		try {
+			await settingsMutations.create({ pieceVolumeDefaults: { [a]: 0.1, [b]: 0.2 } })
+			const res = await settingsMutations.update({ pieceVolumeDefaults: { [c]: 0.3 }, coreUrl: '127.0.0.1' })
+			assert.equal(res.error, undefined)
+			assert.deepEqual(res.result?.pieceVolumeDefaults, { [c]: 0.3 })
+			assert.equal(res.result?.coreUrl, '127.0.0.1')
+		} finally {
+			for (const id of ids) db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(id)
+		}
 	})
 
-	it('keeps overrides for ineligible types on create and never reads manifests on save', async () => {
-		const read = mock.method(typeManifestMutations, 'read', async () => ({ error: new Error('db down') }))
-		const created = await settingsMutations.create({ pieceVolumeDefaults: { ghost: 0.4 } })
-		assert.equal(created.error, undefined)
-		const updated = await settingsMutations.update({ pieceVolumeDefaults: { ghost: 0.4, other: 0.6 } })
-		assert.equal(updated.error, undefined)
-		assert.deepEqual(updated.result?.pieceVolumeDefaults, { ghost: 0.4, other: 0.6 })
-		assert.equal(read.mock.callCount(), 0)
+	it('a stale form cannot resurrect an override whose Piece type was deleted', async () => {
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Piece })
+		const res = await settingsMutations.update({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+		assert.equal(res.error, undefined)
+		assert.deepEqual(res.result?.pieceVolumeDefaults, {})
+	})
+
+	it('fails the save, keeping stored overrides, when the manifest read fails', async () => {
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+		const original = db.prepare.bind(db)
+		const mute = mock.method(console, 'error', () => undefined)
+		mock.method(db, 'prepare', (sql: string) => {
+			if (sql.includes('FROM typeManifests')) throw new Error('db down')
+			return original(sql)
+		})
+		const res = await settingsMutations.update({ pieceVolumeDefaults: {} })
 		mock.restoreAll()
+		mute.mock.restore()
+		assert.ok(res.error)
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, { [PIECE_TYPE]: 0.2 })
 	})
 })
 
@@ -351,6 +370,51 @@ describe('manifest edits and resets keep overrides correctly', () => {
 	})
 })
 
+describe('reset retires overrides atomically with the manifest deletion', () => {
+	const bundledId = (PIECE_TYPE_MANIFESTS[0] as { id: string }).id
+	let backup: Array<Record<string, unknown>> = []
+	beforeEach(async () => {
+		cleanup()
+		backup = db.prepare(`SELECT * FROM typeManifests`).all() as Array<Record<string, unknown>>
+		await typeManifestMutations.create(manifest)
+		await settingsMutations.create({
+			pieceVolumeDefaults: { [bundledId]: 0.25, [PIECE_TYPE]: 0.2 }
+		})
+	})
+	afterEach(() => {
+		mock.restoreAll()
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests`).run()
+		for (const r of backup) {
+			db.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, ?, ?)`).run(
+				r.id as string,
+				r.document as string,
+				r.entityType as string
+			)
+		}
+	})
+	const stored = async () => (await settingsMutations.readRaw()).result?.pieceVolumeDefaults
+
+	it('drops the custom-type override even when the seed fails; bundled ids survive', async () => {
+		const mute = mock.method(console, 'error', () => undefined)
+		mock.method(typeManifestMutations, 'create', async () => ({ error: new Error('seed down') }))
+		const { error } = await settingsMutations.reset()
+		mute.mock.restore()
+		assert.ok(error)
+		assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+	})
+
+	it('a failure while pruning rolls the deletion back (nothing pruned, nothing deleted)', async () => {
+		db.prepare(`UPDATE settings SET document = '{not json' WHERE id = 'settings'`).run()
+		const mute = mock.method(console, 'error', () => undefined)
+		const { error } = await settingsMutations.reset()
+		mute.mock.restore()
+		assert.ok(error)
+		const row = db.prepare(`SELECT id FROM typeManifests WHERE id = ?`).get(PIECE_TYPE)
+		assert.ok(row, 'manifests were not deleted')
+	})
+})
+
 describe('settings socket re-checks the role at write time', () => {
 	it('rejects a demoted editor with an open socket', async () => {
 		const user = createUser({
@@ -375,6 +439,40 @@ describe('settings socket re-checks the role at write time', () => {
 			const res = await call()
 			assert.ok(res instanceof Error)
 			assert.match(res.message, /Forbidden/)
+		} finally {
+			db.prepare(`DELETE FROM users WHERE id = ?`).run(user.id)
+			cleanup()
+		}
+	})
+})
+
+describe('typeManifests socket re-checks the role at write time', () => {
+	it('rejects a demoted editor with an open socket from deleting Piece manifests', async () => {
+		const user = createUser({
+			username: `vol-demote-tm-${Date.now()}`,
+			password: 'pw-123456',
+			displayName: 'd',
+			role: 'editor'
+		})
+		try {
+			cleanup()
+			await typeManifestMutations.create(manifest)
+			let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+			const socket = {
+				data: { user: { id: user.id, role: 'editor' } },
+				on: (_e: string, h: typeof handler) => {
+					handler = h
+				}
+			} as unknown as Socket
+			registerTypeManifestsHandlers(socket, {} as Server)
+			updateUser(user.id, { role: 'viewer' })
+			const res = await new Promise<unknown>(
+				(resolve) =>
+					void handler('delete', { id: PIECE_TYPE, entityType: TypeManifestEntity.Piece }, resolve)
+			)
+			assert.ok(res instanceof Error)
+			assert.match(res.message, /Forbidden/)
+			assert.ok(db.prepare(`SELECT id FROM typeManifests WHERE id = ?`).get(PIECE_TYPE))
 		} finally {
 			db.prepare(`DELETE FROM users WHERE id = ?`).run(user.id)
 			cleanup()

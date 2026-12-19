@@ -8,13 +8,13 @@ import {
 } from '../interfaces'
 import { db } from '../db'
 import { defaultRundownManifest, loadTypeManifestsFromAssets, TYPE_MANIFESTS } from '../manifest'
-import { mutations as typeManifestMutations } from './typeManifests'
+import { inTransaction, mutations as typeManifestMutations } from './typeManifests'
 import { mutations as rundownMutations } from './rundowns'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
-import { getActiveUserRole } from '../auth/authStore'
-import { retainPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
+import { liveSocketRole } from '../auth/authStore'
+import { readPieceManifestIds, retainPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { isValidHttpUrl, isValidPreviewBaseUrl, normalizeBaseUrl } from '../settingsResolver'
 import {
 	DEFAULT_DAILY_CLONE_TIMEZONE,
@@ -347,9 +347,20 @@ export const mutations = {
 				}
 			}
 
-			const params = [JSON.stringify(patch)]
-			if (hasVolumeDefaults) params.push(JSON.stringify(update.pieceVolumeDefaults ?? {}))
-			stmt.run(...params)
+			// A stale form can resubmit overrides whose Piece type was deleted meanwhile (which retired
+			// them); keep only ids that are current Piece manifests. The manifest read and the write
+			// share one transaction, and a read failure throws, failing the save (never wipes the map).
+			inTransaction(() => {
+				const params = [JSON.stringify(patch)]
+				if (hasVolumeDefaults) {
+					const ids = readPieceManifestIds()
+					const kept = Object.fromEntries(
+						Object.entries(update.pieceVolumeDefaults ?? {}).filter(([id]) => ids.has(id))
+					)
+					params.push(JSON.stringify(kept))
+				}
+				stmt.run(...params)
+			})
 			if (clearInheritedTemplateId && existing?.dailyTemplateRundownId) {
 				db.prepare(
 					`
@@ -396,8 +407,12 @@ export const mutations = {
 		}
 	},
 	async reset(): Promise<{ result?: ApplicationSettings; error?: Error }> {
-		await resetTypeManifestsToDefaults()
-
+		try {
+			await resetTypeManifestsToDefaults()
+		} catch (e) {
+			console.error(e)
+			return { error: e as Error }
+		}
 		return await this.read()
 	},
 	async reloadManifestsFromAssets(
@@ -421,8 +436,7 @@ export function registerSettingsHandlers(socket: Socket, _io: Server) {
 		if (action !== IpcOperationType.Read) {
 			// Re-check the role at write time: the handshake role is stale after a demotion/deactivation.
 			const sessionUser = (socket as AuthenticatedSocket).data.user
-			const role = sessionUser?.id ? getActiveUserRole(sessionUser.id) : sessionUser?.role
-			const denied = forbidRundownMutation(role)
+			const denied = forbidRundownMutation(liveSocketRole(sessionUser))
 			if (denied) {
 				callback(denied)
 				return
@@ -481,18 +495,15 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
 }
 
 /**
- * Delete all type manifests from the database.
+ * Delete all type manifests and, in the same transaction, retire overrides for Piece ids the
+ * reseed will not recreate. The keep-set is the bundled Piece ids (known without a DB read), so a
+ * failed read or seed can neither erase bundled overrides nor leave custom-id ones behind.
  */
-async function deleteAllTypeManifests(): Promise<void> {
-	const { result } = await typeManifestMutations.read({})
-	if (!Array.isArray(result)) return
-
-	for (const manifest of result) {
-		await typeManifestMutations.delete(
-			{ id: manifest.id, entityType: manifest.entityType },
-			{ keepVolumeDefaults: true }
-		)
-	}
+function deleteAllTypeManifests(keepPieceIds: ReadonlySet<string>): void {
+	inTransaction(() => {
+		db.prepare(`DELETE FROM typeManifests`).run()
+		retainPieceVolumeDefaults(keepPieceIds)
+	})
 }
 
 /**
@@ -606,13 +617,12 @@ async function upsertTypeManifestsFromAssets(
  * Reset type manifests to bundled defaults (delete all, then seed).
  */
 async function resetTypeManifestsToDefaults(): Promise<void> {
-	await deleteAllTypeManifests()
-	await seedDefaultTypeManifests()
-	// Keep overrides for piece ids that exist again after the reseed; drop the rest.
-	const { result } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
-	retainPieceVolumeDefaults(
-		new Set(Array.isArray(result) ? result.map((manifest) => manifest.id) : [])
+	deleteAllTypeManifests(
+		new Set(
+			TYPE_MANIFESTS.filter((m) => m.entityType === TypeManifestEntity.Piece).map((m) => m.id)
+		)
 	)
+	await seedDefaultTypeManifests()
 }
 
 /**

@@ -7,3 +7,9 @@ export function errorMessage(e: unknown, fallback: string): string {
 	}
 	return fallback
 }
+
+/** Settings acks carry the settings object on success; a refusal arrives as an Error (or nothing). Throws unless explicit success. */
+export function assertSettingsAck(ack: unknown): void {
+	if (ack instanceof Error) throw ack
+	if (!ack || typeof ack !== 'object') throw new Error('The server did not confirm the change')
+}

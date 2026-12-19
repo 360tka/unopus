@@ -14,6 +14,7 @@ import { v4 as uuid } from 'uuid'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
+import { liveSocketRole } from '../auth/authStore'
 
 export function resolveManifestId(
 	requestedId: string,
@@ -27,7 +28,7 @@ export function resolveManifestId(
 }
 
 /** Run `fn` atomically (synchronous body, so no other statement can interleave). */
-function inTransaction(fn: () => void): void {
+export function inTransaction(fn: () => void): void {
 	db.exec('BEGIN')
 	try {
 		fn()
@@ -242,7 +243,7 @@ export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 	socket.on('typeManifests', async (action, payload, callback) => {
 		// Viewers are read-only; every non-read action (incl. deleteByEntityType) mutates manifests.
 		if (action !== IpcOperationType.Read) {
-			const denied = forbidRundownMutation((socket as AuthenticatedSocket).data.user?.role)
+			const denied = forbidRundownMutation(liveSocketRole((socket as AuthenticatedSocket).data.user))
 			if (denied) {
 				callback(denied)
 				return

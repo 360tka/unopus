@@ -40,3 +40,11 @@ export function retainPieceVolumeDefaults(keepIds: ReadonlySet<string>): void {
 	const stale = Object.keys(readPieceVolumeDefaults()).filter((id) => !keepIds.has(id))
 	if (stale.length) dropPieceVolumeDefaults(stale)
 }
+
+/** Ids of the current Piece type manifests (throws on a DB failure so callers never treat it as "none"). */
+export function readPieceManifestIds(): Set<string> {
+	const rows = db.prepare(`SELECT id FROM typeManifests WHERE entityType = 'piece'`).all() as Array<{
+		id: string
+	}>
+	return new Set(rows.map((r) => r.id))
+}

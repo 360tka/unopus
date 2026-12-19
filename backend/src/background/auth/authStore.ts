@@ -315,6 +315,13 @@ export function getActiveUserRole(userId: string): UserRole | undefined {
 	return row?.role
 }
 
+/** Role to authorize a socket write with: the live DB role when the session has a user id, else the handshake role. */
+export function liveSocketRole(
+	sessionUser: { id?: string; role?: UserRole } | undefined | null
+): UserRole | undefined {
+	return sessionUser?.id ? getActiveUserRole(sessionUser.id) : sessionUser?.role
+}
+
 /**
  * Extract session ID from HTTP Cookie header.
  */
