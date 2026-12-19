@@ -8,8 +8,12 @@ export function errorMessage(e: unknown, fallback: string): string {
 	return fallback
 }
 
-/** Settings acks carry the settings object on success; a refusal arrives as an Error (or nothing). Throws unless explicit success. */
+/** Reset/reload acks are `{ ok: true }` or `{ ok: false, error }` (an Error does not survive the socket). Throws unless explicit success. */
 export function assertSettingsAck(ack: unknown): void {
 	if (ack instanceof Error) throw ack
-	if (!ack || typeof ack !== 'object') throw new Error('The server did not confirm the change')
+	if (typeof ack === 'object' && ack !== null && (ack as { ok?: unknown }).ok === true) return
+	const error = (ack as { error?: unknown } | null | undefined)?.error
+	throw new Error(
+		typeof error === 'string' && error ? error : 'The server did not confirm the change'
+	)
 }

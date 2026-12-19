@@ -3,13 +3,19 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { db } from '../db.js'
 import { ManifestFieldType, TypeManifestEntity, type TypeManifest } from '../interfaces.js'
 import { mutations as settingsMutations } from './settings.js'
-import { mutations as typeManifestMutations, registerTypeManifestsHandlers } from './typeManifests.js'
+import {
+	mutations as typeManifestMutations,
+	registerTypeManifestsHandlers
+} from './typeManifests.js'
 import { mutations as piecesMutations } from './pieces.js'
 import { mutations as partsMutations } from './parts.js'
 import { registerSettingsHandlers } from './settings.js'
 import { createUser, updateUser } from '../auth/authStore.js'
 import { PIECE_TYPE_MANIFESTS } from '../manifest.js'
 import type { Server, Socket } from 'socket.io'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const PIECE_TYPE = 'vol-test-clip'
 const RUNDOWN = 'vol-test-rundown'
@@ -126,7 +132,9 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 		mute.mock.restore()
 		assert.equal(result, undefined)
 		assert.ok(error)
-		const count = db.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = ?`).get(PART) as { n: number }
+		const count = db.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = ?`).get(PART) as {
+			n: number
+		}
 		assert.equal(count.n, 0)
 	})
 
@@ -228,10 +236,14 @@ describe('settings pieceVolumeDefaults persistence', () => {
 	it('replaces the whole map atomically: {a,b} then {c} is exactly {c}', async () => {
 		const [a, b, c] = ['vol-test-a', 'vol-test-b', 'vol-test-c']
 		const ids = [a, b, c]
-		for (const id of ids) await typeManifestMutations.create({ ...manifest, id } as unknown as TypeManifest)
+		for (const id of ids)
+			await typeManifestMutations.create({ ...manifest, id } as unknown as TypeManifest)
 		try {
 			await settingsMutations.create({ pieceVolumeDefaults: { [a]: 0.1, [b]: 0.2 } })
-			const res = await settingsMutations.update({ pieceVolumeDefaults: { [c]: 0.3 }, coreUrl: '127.0.0.1' })
+			const res = await settingsMutations.update({
+				pieceVolumeDefaults: { [c]: 0.3 },
+				coreUrl: '127.0.0.1'
+			})
 			assert.equal(res.error, undefined)
 			assert.deepEqual(res.result?.pieceVolumeDefaults, { [c]: 0.3 })
 			assert.equal(res.result?.coreUrl, '127.0.0.1')
@@ -260,7 +272,9 @@ describe('settings pieceVolumeDefaults persistence', () => {
 		mock.restoreAll()
 		mute.mock.restore()
 		assert.ok(res.error)
-		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, { [PIECE_TYPE]: 0.2 })
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {
+			[PIECE_TYPE]: 0.2
+		})
 	})
 })
 
@@ -269,13 +283,18 @@ describe('site overrides are dropped when their piece type goes away', () => {
 	const seed = async () => {
 		await typeManifestMutations.create(manifest)
 		await typeManifestMutations.create({ ...manifest, id: OTHER } as unknown as TypeManifest)
-		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 } })
+		await settingsMutations.create({
+			pieceVolumeDefaults: { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 }
+		})
 	}
 	const overrides = () =>
 		(
 			JSON.parse(
-				(db.prepare(`SELECT document FROM settings WHERE id = 'settings'`).get() as { document: string })
-					.document
+				(
+					db.prepare(`SELECT document FROM settings WHERE id = 'settings'`).get() as {
+						document: string
+					}
+				).document
 			) as { pieceVolumeDefaults: Record<string, number> }
 		).pieceVolumeDefaults
 	beforeEach(async () => {
@@ -326,8 +345,9 @@ describe('manifest edits and resets keep overrides correctly', () => {
 		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(OTHER)
 	})
 	const stored = () =>
-		(settingsMutations.readRaw as () => Promise<{ result?: { pieceVolumeDefaults?: unknown } }>)()
-			.then((r) => r.result?.pieceVolumeDefaults)
+		(
+			settingsMutations.readRaw as () => Promise<{ result?: { pieceVolumeDefaults?: unknown } }>
+		)().then((r) => r.result?.pieceVolumeDefaults)
 
 	it('drops the override when a Piece manifest changes entity type, keeps it on same-id edits', async () => {
 		await typeManifestMutations.create(manifest)
@@ -395,13 +415,47 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 	})
 	const stored = async () => (await settingsMutations.readRaw()).result?.pieceVolumeDefaults
 
-	it('drops the custom-type override even when the seed fails; bundled ids survive', async () => {
+	it('a mid-seed failure rolls back everything: manifests and overrides are unchanged', async () => {
+		const before = db.prepare(`SELECT id, entityType FROM typeManifests ORDER BY id`).all()
 		const mute = mock.method(console, 'error', () => undefined)
-		mock.method(typeManifestMutations, 'create', async () => ({ error: new Error('seed down') }))
+		const realPrepare = db.prepare.bind(db)
+		let inserts = 0
+		mock.method(db, 'prepare', (sql: string) => {
+			if (/INSERT INTO typeManifests/.test(sql) && ++inserts === 3) throw new Error('seed down')
+			return realPrepare(sql)
+		})
 		const { error } = await settingsMutations.reset()
+		mock.restoreAll()
 		mute.mock.restore()
-		assert.ok(error)
-		assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+		assert.match(String(error?.message), /seed down/)
+		assert.deepEqual(
+			db.prepare(`SELECT id, entityType FROM typeManifests ORDER BY id`).all(),
+			before
+		)
+		assert.deepEqual(await stored(), { [bundledId]: 0.25, [PIECE_TYPE]: 0.2 })
+	})
+
+	it('keeps overrides for a piece id that exists only in the current asset files', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'assets-'))
+		const prev = process.env.SOFIE_MEGAREPO_ASSETS
+		try {
+			const pieces = [...PIECE_TYPE_MANIFESTS, { ...manifest, id: 'vol-test-new-builtin' }]
+			writeFileSync(join(dir, 'sofie-rundown-editor-piece-types.json'), JSON.stringify(pieces))
+			writeFileSync(join(dir, 'sofie-rundown-editor-part-types.json'), '[]')
+			writeFileSync(join(dir, 'sofie-rundown-editor-segment-types.json'), '[]')
+			process.env.SOFIE_MEGAREPO_ASSETS = dir
+			db.prepare(
+				`UPDATE settings SET document = json_set(document, '$.pieceVolumeDefaults', json(?)) WHERE id = 'settings'`
+			).run(JSON.stringify({ 'vol-test-new-builtin': 0.3, [PIECE_TYPE]: 0.2 }))
+			const { error } = await settingsMutations.reset()
+			assert.equal(error, undefined)
+			assert.deepEqual(await stored(), { 'vol-test-new-builtin': 0.3 })
+			assert.ok(db.prepare(`SELECT 1 FROM typeManifests WHERE id = 'vol-test-new-builtin'`).get())
+		} finally {
+			if (prev === undefined) delete process.env.SOFIE_MEGAREPO_ASSETS
+			else process.env.SOFIE_MEGAREPO_ASSETS = prev
+			rmSync(dir, { recursive: true, force: true })
+		}
 	})
 
 	it('a failure while pruning rolls the deletion back (nothing pruned, nothing deleted)', async () => {
@@ -412,6 +466,48 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 		assert.ok(error)
 		const row = db.prepare(`SELECT id FROM typeManifests WHERE id = ?`).get(PIECE_TYPE)
 		assert.ok(row, 'manifests were not deleted')
+	})
+})
+
+describe('settings reset/reload acks are wire-visible', () => {
+	const run = (role: string, action: string, payload?: unknown) => {
+		let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+		const socket = {
+			data: { user: { role } },
+			on: (_e: string, h: typeof handler) => {
+				handler = h
+			}
+		} as unknown as Socket
+		registerSettingsHandlers(socket, {} as Server)
+		return new Promise<unknown>((resolve) => void handler(action, payload, resolve))
+	}
+	it('acks { ok: true } on success, with a JSON round-trip intact', async () => {
+		const backup = db.prepare(`SELECT * FROM typeManifests`).all() as Array<Record<string, unknown>>
+		try {
+			for (const action of ['reloadManifests', 'reset']) {
+				const ack = await run('editor', action)
+				assert.deepEqual(JSON.parse(JSON.stringify(ack)), { ok: true })
+			}
+		} finally {
+			db.prepare(`DELETE FROM typeManifests`).run()
+			for (const r of backup) {
+				db.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, ?, ?)`).run(
+					r.id as string,
+					r.document as string,
+					r.entityType as string
+				)
+			}
+		}
+	})
+	it('acks { ok: false, error } for a forbidden role', async () => {
+		for (const action of ['reloadManifests', 'reset']) {
+			const ack = JSON.parse(JSON.stringify(await run('viewer', action))) as {
+				ok: boolean
+				error: string
+			}
+			assert.equal(ack.ok, false)
+			assert.match(ack.error, /Forbidden/)
+		}
 	})
 })
 
@@ -433,7 +529,9 @@ describe('settings socket re-checks the role at write time', () => {
 			} as unknown as Socket
 			registerSettingsHandlers(socket, {} as Server)
 			const call = () =>
-				new Promise<unknown>((resolve) => void handler('update', { pieceVolumeDefaults: {} }, resolve))
+				new Promise<unknown>(
+					(resolve) => void handler('update', { pieceVolumeDefaults: {} }, resolve)
+				)
 			assert.doesNotMatch(String(((await call()) as Error)?.message), /Forbidden/)
 			updateUser(user.id, { role: 'viewer' })
 			const res = await call()

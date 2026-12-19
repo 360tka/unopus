@@ -39,6 +39,17 @@ export function inTransaction(fn: () => void): void {
 	}
 }
 
+/** Synchronous insert (no transaction of its own) so callers can seed inside one `inTransaction`. */
+export function insertTypeManifest(payload: MutationTypeManifestCreate): string {
+	const id = payload.id || uuid()
+	const document: Partial<MutationTypeManifestCreate> = { ...payload, id }
+	const result = db
+		.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, json(?), ?);`)
+		.run(id, JSON.stringify(document), payload.entityType)
+	if (result.changes === 0) throw new Error('No rows were inserted')
+	return id
+}
+
 function mapRow(document: DBTypeManifest): TypeManifest {
 	return {
 		...JSON.parse(document.document),
@@ -51,17 +62,8 @@ export const mutations = {
 	async create(
 		payload: MutationTypeManifestCreate
 	): Promise<{ result?: TypeManifest; error?: Error }> {
-		const id = payload.id || uuid()
-		const document: Partial<MutationTypeManifestCreate> = { ...payload, id }
-
 		try {
-			const stmt = db.prepare(`
-				INSERT INTO typeManifests (id, document, entityType)
-				VALUES (?, json(?), ?);
-			`)
-
-			const result = stmt.run(id, JSON.stringify(document), payload.entityType)
-			if (result.changes === 0) throw new Error('No rows were inserted')
+			const id = insertTypeManifest(payload)
 
 			return this.readOne(id, payload.entityType)
 		} catch (e) {
@@ -243,7 +245,9 @@ export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 	socket.on('typeManifests', async (action, payload, callback) => {
 		// Viewers are read-only; every non-read action (incl. deleteByEntityType) mutates manifests.
 		if (action !== IpcOperationType.Read) {
-			const denied = forbidRundownMutation(liveSocketRole((socket as AuthenticatedSocket).data.user))
+			const denied = forbidRundownMutation(
+				liveSocketRole((socket as AuthenticatedSocket).data.user)
+			)
 			if (denied) {
 				callback(denied)
 				return
