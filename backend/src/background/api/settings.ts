@@ -13,6 +13,8 @@ import { mutations as rundownMutations } from './rundowns'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
+import { getActiveUserRole } from '../auth/authStore'
+import { retainPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { isValidHttpUrl, isValidPreviewBaseUrl, normalizeBaseUrl } from '../settingsResolver'
 import {
 	DEFAULT_DAILY_CLONE_TIMEZONE,
@@ -417,7 +419,10 @@ export interface ReloadTypeManifestsOptions {
 export function registerSettingsHandlers(socket: Socket, _io: Server) {
 	socket.on('settings', async (action, payload, callback) => {
 		if (action !== IpcOperationType.Read) {
-			const denied = forbidRundownMutation((socket as AuthenticatedSocket).data.user?.role)
+			// Re-check the role at write time: the handshake role is stale after a demotion/deactivation.
+			const sessionUser = (socket as AuthenticatedSocket).data.user
+			const role = sessionUser?.id ? getActiveUserRole(sessionUser.id) : sessionUser?.role
+			const denied = forbidRundownMutation(role)
 			if (denied) {
 				callback(denied)
 				return
@@ -483,7 +488,10 @@ async function deleteAllTypeManifests(): Promise<void> {
 	if (!Array.isArray(result)) return
 
 	for (const manifest of result) {
-		await typeManifestMutations.delete({ id: manifest.id, entityType: manifest.entityType })
+		await typeManifestMutations.delete(
+			{ id: manifest.id, entityType: manifest.entityType },
+			{ keepVolumeDefaults: true }
+		)
 	}
 }
 
@@ -600,6 +608,11 @@ async function upsertTypeManifestsFromAssets(
 async function resetTypeManifestsToDefaults(): Promise<void> {
 	await deleteAllTypeManifests()
 	await seedDefaultTypeManifests()
+	// Keep overrides for piece ids that exist again after the reseed; drop the rest.
+	const { result } = await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
+	retainPieceVolumeDefaults(
+		new Set(Array.isArray(result) ? result.map((manifest) => manifest.id) : [])
+	)
 }
 
 /**

@@ -180,7 +180,11 @@ export const mutations = {
 					currentEntityType
 				)
 				if (result.changes === 0) throw new Error('No rows were updated')
-				if (currentEntityType === TypeManifestEntity.Piece && nextId !== payload.id) {
+				// Renamed, or no longer a Piece: the old id's override must not outlive the Piece type.
+				if (
+					currentEntityType === TypeManifestEntity.Piece &&
+					(nextId !== payload.id || nextEntityType !== TypeManifestEntity.Piece)
+				) {
 					dropPieceVolumeDefaults([payload.id])
 				}
 			})
@@ -192,7 +196,10 @@ export const mutations = {
 		}
 	},
 
-	async delete(payload: MutationTypeManifestDelete): Promise<{ error?: Error }> {
+	async delete(
+		payload: MutationTypeManifestDelete,
+		options?: { keepVolumeDefaults?: boolean }
+	): Promise<{ error?: Error }> {
 		try {
 			const stmt = db.prepare(`
 				DELETE FROM typeManifests
@@ -201,7 +208,9 @@ export const mutations = {
 
 			inTransaction(() => {
 				stmt.run(payload.id, payload.entityType)
-				if (payload.entityType === TypeManifestEntity.Piece) dropPieceVolumeDefaults([payload.id])
+				if (payload.entityType === TypeManifestEntity.Piece && !options?.keepVolumeDefaults) {
+					dropPieceVolumeDefaults([payload.id])
+				}
 			})
 			return {}
 		} catch (e) {

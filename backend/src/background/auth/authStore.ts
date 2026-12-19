@@ -307,6 +307,14 @@ export function getUserFromSession(sessionId: string | undefined): SessionUser |
 	})
 }
 
+/** Current role of an active user straight from the DB (undefined if missing or deactivated). */
+export function getActiveUserRole(userId: string): UserRole | undefined {
+	const row = db.prepare(`SELECT role FROM users WHERE id = ? AND active = 1`).get(userId) as
+		| { role: UserRole }
+		| undefined
+	return row?.role
+}
+
 /**
  * Extract session ID from HTTP Cookie header.
  */

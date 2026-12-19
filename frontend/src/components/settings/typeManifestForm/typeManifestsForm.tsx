@@ -61,7 +61,7 @@ export function TypeManifestsForm({
 			return
 		}
 
-		await Promise.all(
+		const results = await Promise.allSettled(
 			imported.map(async (t) => {
 				const existing = typeManifests.find((m) => m.id === t.id)
 				if (existing) {
@@ -74,9 +74,19 @@ export function TypeManifestsForm({
 			})
 		)
 
+		const failed = results.flatMap((r, i) =>
+			r.status === 'rejected'
+				? [`${imported[i].id} (${errorMessage(r.reason, 'failed')})`]
+				: []
+		)
+		const succeeded = imported.filter((_, i) => results[i].status === 'fulfilled').map((t) => t.id)
+		if (failed.length > 0) console.error('Import failures', failed)
 		toasts.show({
 			headerContent: `Import ${title}`,
-			bodyContent: `Imported ${imported.length} item${imported.length === 1 ? '' : 's'}`
+			bodyContent:
+				failed.length === 0
+					? `Imported ${succeeded.length} item${succeeded.length === 1 ? '' : 's'}`
+					: `Imported ${succeeded.length}${succeeded.length ? ` (${succeeded.join(', ')})` : ''}; failed ${failed.length}: ${failed.join('; ')}`
 		})
 	}
 

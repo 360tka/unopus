@@ -36,7 +36,7 @@ export function ResetToDefaults() {
 				</Modal.Header>
 				<Modal.Body>
 					Are you sure you want to wipe all piece/part/segment types and reseed them from{' '}
-					<code>/assets/</code>? Connection settings are kept. This cannot be undone.
+					<code>/assets/</code>? Connection settings are kept, as are site volume defaults for types that exist again after the reseed (defaults for custom types are removed). This cannot be undone.
 				</Modal.Body>
 				<Modal.Footer>
 					<Button variant="secondary" onClick={handleDeleteClose}>

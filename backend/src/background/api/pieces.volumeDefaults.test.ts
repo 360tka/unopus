@@ -6,6 +6,10 @@ import { mutations as settingsMutations } from './settings.js'
 import { mutations as typeManifestMutations } from './typeManifests.js'
 import { mutations as piecesMutations } from './pieces.js'
 import { mutations as partsMutations } from './parts.js'
+import { registerSettingsHandlers } from './settings.js'
+import { createUser, updateUser } from '../auth/authStore.js'
+import { PIECE_TYPE_MANIFESTS } from '../manifest.js'
+import type { Server, Socket } from 'socket.io'
 
 const PIECE_TYPE = 'vol-test-clip'
 const RUNDOWN = 'vol-test-rundown'
@@ -289,6 +293,92 @@ describe('site overrides are dropped when their piece type goes away', () => {
 		db.prepare(`DELETE FROM typeManifests WHERE id = 'vol-test-renamed'`).run()
 		assert.equal(error, undefined)
 		assert.deepEqual(overrides(), { [OTHER]: 0.3, ghost: 0.4 })
+	})
+})
+
+describe('manifest edits and resets keep overrides correctly', () => {
+	const OTHER = 'vol-test-other'
+	beforeEach(() => {
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(OTHER)
+	})
+	afterEach(() => {
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(OTHER)
+	})
+	const stored = () =>
+		(settingsMutations.readRaw as () => Promise<{ result?: { pieceVolumeDefaults?: unknown } }>)()
+			.then((r) => r.result?.pieceVolumeDefaults)
+
+	it('drops the override when a Piece manifest changes entity type, keeps it on same-id edits', async () => {
+		await typeManifestMutations.create(manifest)
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+		await typeManifestMutations.update({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			update: { ...manifest, name: 'renamed only' }
+		} as never)
+		assert.deepEqual(await stored(), { [PIECE_TYPE]: 0.2 })
+		await typeManifestMutations.update({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			update: { ...manifest, entityType: TypeManifestEntity.Part }
+		} as never)
+		assert.deepEqual(await stored(), {})
+	})
+
+	it('reset keeps overrides for reseeded piece ids and drops ids that no longer exist', async () => {
+		const bundledId = (PIECE_TYPE_MANIFESTS[0] as { id: string }).id
+		await typeManifestMutations.create(manifest)
+		await settingsMutations.create({
+			pieceVolumeDefaults: { [bundledId]: 0.25, [PIECE_TYPE]: 0.2, ghost: 0.4 }
+		})
+		const backup = db.prepare(`SELECT * FROM typeManifests`).all() as Array<Record<string, unknown>>
+		try {
+			const { error } = await settingsMutations.reset()
+			assert.equal(error, undefined)
+			assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+		} finally {
+			db.prepare(`DELETE FROM typeManifests`).run()
+			for (const r of backup) {
+				db.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, ?, ?)`).run(
+					r.id as string,
+					r.document as string,
+					r.entityType as string
+				)
+			}
+		}
+	})
+})
+
+describe('settings socket re-checks the role at write time', () => {
+	it('rejects a demoted editor with an open socket', async () => {
+		const user = createUser({
+			username: `vol-demote-${Date.now()}`,
+			password: 'pw-123456',
+			displayName: 'd',
+			role: 'editor'
+		})
+		try {
+			let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+			const socket = {
+				data: { user: { id: user.id, role: 'editor' } },
+				on: (_e: string, h: typeof handler) => {
+					handler = h
+				}
+			} as unknown as Socket
+			registerSettingsHandlers(socket, {} as Server)
+			const call = () =>
+				new Promise<unknown>((resolve) => void handler('update', { pieceVolumeDefaults: {} }, resolve))
+			assert.doesNotMatch(String(((await call()) as Error)?.message), /Forbidden/)
+			updateUser(user.id, { role: 'viewer' })
+			const res = await call()
+			assert.ok(res instanceof Error)
+			assert.match(res.message, /Forbidden/)
+		} finally {
+			db.prepare(`DELETE FROM users WHERE id = ?`).run(user.id)
+			cleanup()
+		}
 	})
 })
 

@@ -34,3 +34,9 @@ export function dropPieceVolumeDefaults(ids: readonly string[] | 'all'): void {
 		`UPDATE settings SET document = json_set(document, '$.pieceVolumeDefaults', json(?)) WHERE id = 'settings'`
 	).run(JSON.stringify(next))
 }
+
+/** Drop overrides whose id is not in `keepIds` (e.g. after a reseed, only still-existing piece types survive). */
+export function retainPieceVolumeDefaults(keepIds: ReadonlySet<string>): void {
+	const stale = Object.keys(readPieceVolumeDefaults()).filter((id) => !keepIds.has(id))
+	if (stale.length) dropPieceVolumeDefaults(stale)
+}
