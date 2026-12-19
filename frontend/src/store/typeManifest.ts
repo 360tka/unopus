@@ -18,29 +18,48 @@ export interface RemoveTypeManifestsByEntityTypePayload {
 	entityType: TypeManifestEntity
 }
 
+/** Server acks carry `true` on success; failures (e.g. Forbidden) arrive as an error object. */
+function assertDeleteAck(ack: unknown): void {
+	if (ack !== true) {
+		const message = ack instanceof Error ? ack.message : undefined
+		throw new Error(message || 'Delete was rejected by the server (insufficient permissions?)')
+	}
+}
+
+function assertManifestAck<T>(ack: T): T {
+	if (!ack || typeof ack !== 'object' || !('id' in ack) || !(ack as { id?: unknown }).id) {
+		throw new Error('Change was rejected by the server (insufficient permissions?)')
+	}
+	return ack
+}
+
 export const addNewTypeManifest = createAppAsyncThunk(
 	'typeManifest/addNewTypeManifest',
 	async (entityType: TypeManifestEntity) => {
-		return ipcAPI.addNewTypeManifest({
-			id: nanoid(),
-			name: `New ${entityType} type`,
-			shortName: '',
-			colour: '#000000',
-			payload: [],
-			entityType
-		})
+		return assertManifestAck(
+			await ipcAPI.addNewTypeManifest({
+				id: nanoid(),
+				name: `New ${entityType} type`,
+				shortName: '',
+				colour: '#000000',
+				payload: [],
+				entityType
+			})
+		)
 	}
 )
 export const importTypeManifest = createAppAsyncThunk(
 	'typeManifest/importTypesManifest',
 	async (payload: ImportTypeManifestPayload) => {
-		return ipcAPI.addNewTypeManifest(payload.typeManifest)
+		return assertManifestAck(await ipcAPI.addNewTypeManifest(payload.typeManifest))
 	}
 )
 export const updateTypeManifest = createAppAsyncThunk(
 	'typeManifest/updateTypeManifest',
 	async (payload: UpdateTypeManifestPayload) => {
-		const newDoc = await ipcAPI.updateTypeManifest(payload.originalId, payload.typeManifest)
+		const newDoc = assertManifestAck(
+			await ipcAPI.updateTypeManifest(payload.originalId, payload.typeManifest)
+		)
 		return {
 			newDoc,
 			oldId: payload.originalId
@@ -50,14 +69,14 @@ export const updateTypeManifest = createAppAsyncThunk(
 export const removeTypeManifest = createAppAsyncThunk(
 	'typeManifest/removeTypeManifest',
 	async (payload: RemoveTypeManifestPayload) => {
-		await ipcAPI.removeTypeManifest(payload.id, payload.entityType)
+		assertDeleteAck(await ipcAPI.removeTypeManifest(payload.id, payload.entityType))
 		return payload
 	}
 )
 export const removeTypeManifestsByEntityType = createAppAsyncThunk(
 	'typeManifest/removeTypeManifestsByEntityType',
 	async (payload: RemoveTypeManifestsByEntityTypePayload) => {
-		await ipcAPI.removeTypeManifestsByEntityType(payload.entityType)
+		assertDeleteAck(await ipcAPI.removeTypeManifestsByEntityType(payload.entityType))
 		return payload
 	}
 )

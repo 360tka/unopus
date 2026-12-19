@@ -50,7 +50,10 @@ export function TypeManifestForm({
 				form.reset(updatedManifest.newDoc)
 			} catch (e) {
 				console.error(e)
-				toasts.show({ headerContent: 'Saving type', bodyContent: 'Unexpected error' })
+				toasts.show({
+					headerContent: 'Saving type',
+					bodyContent: e instanceof Error ? e.message : 'Unexpected error'
+				})
 			}
 		}
 	})

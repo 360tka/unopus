@@ -31,7 +31,7 @@ export function TypeManifestsForm({
 
 	// Add new type
 	const addType = () => {
-		dispatch(addNewTypeManifest(entityType)).catch((e) => {
+		dispatch(addNewTypeManifest(entityType)).unwrap().catch((e) => {
 			console.error(e)
 			toasts.show({ headerContent: `Adding ${title}`, bodyContent: 'Unexpected error' })
 		})
@@ -64,9 +64,11 @@ export function TypeManifestsForm({
 			imported.map(async (t) => {
 				const existing = typeManifests.find((m) => m.id === t.id)
 				if (existing) {
-					await dispatch(updateTypeManifest({ originalId: existing.id, typeManifest: t }))
+					await dispatch(
+						updateTypeManifest({ originalId: existing.id, typeManifest: t })
+					).unwrap()
 				} else {
-					await dispatch(importTypeManifest({ typeManifest: t }))
+					await dispatch(importTypeManifest({ typeManifest: t })).unwrap()
 				}
 			})
 		)

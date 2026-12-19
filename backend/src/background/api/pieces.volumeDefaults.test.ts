@@ -99,6 +99,33 @@ describe('piece creation uses site volume defaults', () => {
 	})
 })
 
+describe('piece creation fails closed when site defaults are unreadable', () => {
+	beforeEach(async () => {
+		cleanup()
+		await typeManifestMutations.create(manifest)
+		insertRundownSegmentPart()
+		db.prepare(`INSERT INTO settings (id, document) VALUES ('settings', ?)`).run('{not json')
+	})
+	afterEach(cleanup)
+
+	it('returns an error and creates no piece on a corrupt settings document', async () => {
+		const mute = mock.method(console, 'error', () => undefined)
+		const { result, error } = await piecesMutations.create({
+			playlistId: null,
+			rundownId: RUNDOWN,
+			segmentId: SEGMENT,
+			partId: PART,
+			name: 'p',
+			pieceType: PIECE_TYPE
+		} as never)
+		mute.mock.restore()
+		assert.equal(result, undefined)
+		assert.ok(error)
+		const count = db.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = ?`).get(PART) as { n: number }
+		assert.equal(count.n, 0)
+	})
+})
+
 describe('settings pieceVolumeDefaults persistence', () => {
 	beforeEach(async () => {
 		cleanup()

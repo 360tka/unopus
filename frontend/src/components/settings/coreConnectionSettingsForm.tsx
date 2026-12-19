@@ -44,16 +44,21 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 	const [testVariant, setTestVariant] = useState<'success' | 'danger'>('success')
 	const [testing, setTesting] = useState(false)
 
+	/** Test Connection never carries volume policy; only Save sends it (when dirty). */
 	/**
 	 * Only send `pieceVolumeDefaults` when the operator edited it; the backend treats an absent
 	 * field as "leave unchanged", so a stale form can't revert another operator's overrides.
 	 * (Detecting concurrent edits to the same group is out of scope.)
 	 */
-	const withVolumeDefaultsIfEdited = (values: ApplicationSettings): ApplicationSettings => {
-		if (form.getFieldMeta('pieceVolumeDefaults')?.isDirty) return values
+	const withoutVolumeDefaults = (values: ApplicationSettings): ApplicationSettings => {
 		const rest = { ...values }
 		delete rest.pieceVolumeDefaults
 		return rest
+	}
+
+	const withVolumeDefaultsIfEdited = (values: ApplicationSettings): ApplicationSettings => {
+		if (form.getFieldMeta('pieceVolumeDefaults')?.isDirty) return values
+		return withoutVolumeDefaults(values)
 	}
 
 	const form = useForm({
@@ -94,7 +99,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 		setTesting(true)
 		setTestMessage(null)
 		try {
-			await dispatch(updateSettings({ settings: withVolumeDefaultsIfEdited(form.state.values) })).unwrap()
+			await dispatch(updateSettings({ settings: withoutVolumeDefaults(form.state.values) })).unwrap()
 			const info = await ipcAPI.getCoreConnectionInfo()
 			if (info.status === CoreConnectionStatus.CONNECTED) {
 				setTestVariant('success')
