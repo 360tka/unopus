@@ -469,6 +469,61 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 	})
 })
 
+describe('reload with orphan removal is atomic', () => {
+	const bundledId = (PIECE_TYPE_MANIFESTS[0] as { id: string }).id
+	let backup: Array<Record<string, unknown>> = []
+	beforeEach(async () => {
+		cleanup()
+		backup = db.prepare(`SELECT * FROM typeManifests`).all() as Array<Record<string, unknown>>
+		await typeManifestMutations.create(manifest)
+		db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(bundledId)
+		await typeManifestMutations.create(PIECE_TYPE_MANIFESTS[0] as TypeManifest)
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+	})
+	afterEach(() => {
+		mock.restoreAll()
+		cleanup()
+		db.prepare(`DELETE FROM typeManifests`).run()
+		for (const r of backup) {
+			db.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, ?, ?)`).run(
+				r.id as string,
+				r.document as string,
+				r.entityType as string
+			)
+		}
+	})
+	const nameOf = (id: string) =>
+		(
+			db.prepare(`SELECT json_extract(document, '$.name') AS n FROM typeManifests WHERE id = ?`).get(
+				id
+			) as { n: string } | undefined
+		)?.n
+
+	it('rolls back the preceding replacements when pruning an orphan Piece fails', async () => {
+		db.prepare(
+			`UPDATE typeManifests SET document = json_set(document, '$.name', 'locally edited') WHERE id = ?`
+		).run(bundledId)
+		db.prepare(`UPDATE settings SET document = '{not json' WHERE id = 'settings'`).run()
+		const mute = mock.method(console, 'error', () => undefined)
+		const { error } = await settingsMutations.reloadManifestsFromAssets({ removeOrphans: true })
+		mute.mock.restore()
+		assert.ok(error)
+		assert.equal(nameOf(bundledId), 'locally edited', 'replacement was rolled back')
+		assert.ok(nameOf(PIECE_TYPE), 'orphan was not deleted')
+	})
+
+	it('commits replacements, orphan deletion and override pruning together on success', async () => {
+		db.prepare(
+			`UPDATE typeManifests SET document = json_set(document, '$.name', 'locally edited') WHERE id = ?`
+		).run(bundledId)
+		const { error } = await settingsMutations.reloadManifestsFromAssets({ removeOrphans: true })
+		assert.equal(error, undefined)
+		assert.notEqual(nameOf(bundledId), 'locally edited')
+		assert.equal(nameOf(PIECE_TYPE), undefined)
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {})
+	})
+})
+
 describe('settings reset/reload acks are wire-visible', () => {
 	const run = (role: string, action: string, payload?: unknown) => {
 		let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>

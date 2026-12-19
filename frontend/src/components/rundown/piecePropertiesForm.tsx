@@ -40,6 +40,7 @@ import {
 	resolvePieceName,
 	previewPayloadSnapshotKey
 } from '~/util/pieceName'
+import { omitUntouchedVolume } from '~/util/untouchedVolume'
 import { fetchWhisperUrl, transcribeMedia } from '~/lib/mediaApi'
 import { resolvePartAutoName } from '~/util/partAutoName'
 import {
@@ -226,7 +227,7 @@ function PayloadField({
 			// eslint-disable-next-line @typescript-eslint/no-explicit-any
 			children={(field: any) => {
 				// Untouched with nothing stored: the form value is only the manifest seed, so show
-				// the effective (site) default. Submission still uses the seeded value.
+				// the effective (site) default; submit omits it (see omitUntouchedVolume).
 				const shownVolume =
 					piece.payload?.volume === undefined && !field.state.meta.isDirty
 						? volumeFallback
@@ -603,10 +604,14 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 			}
 		},
 		onSubmit: async (values) => {
-			const mergedPayload: Record<string, PayloadValue> = {
-				...(piece.payload ?? {}),
-				...((values.value.payload ?? {}) as Record<string, PayloadValue>)
-			}
+			const mergedPayload = omitUntouchedVolume(
+				{
+					...(piece.payload ?? {}),
+					...((values.value.payload ?? {}) as Record<string, PayloadValue>)
+				},
+				piece.payload,
+				Boolean(form.getFieldMeta('payload.volume' as 'payload')?.isDirty)
+			) as Record<string, PayloadValue>
 			if (piece.pieceType === 'wipe') {
 				mergedPayload.cutPoint = resolveWipeCutPointMs({ payload: mergedPayload })
 			}

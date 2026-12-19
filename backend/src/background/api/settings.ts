@@ -4,6 +4,7 @@ import {
 	ApplicationSettings,
 	MutationApplicationSettingsCreate,
 	MutationApplicationSettingsUpdate,
+	MutationTypeManifestCreate,
 	TypeManifest,
 	TypeManifestEntity
 } from '../interfaces'
@@ -11,6 +12,8 @@ import { db } from '../db'
 import { defaultRundownManifest, loadTypeManifestsFromAssets } from '../manifest'
 import {
 	insertTypeManifest,
+	updateTypeManifest,
+	deleteTypeManifest,
 	inTransaction,
 	mutations as typeManifestMutations
 } from './typeManifests'
@@ -422,7 +425,7 @@ export const mutations = {
 		options?: ReloadTypeManifestsOptions
 	): Promise<{ result?: ApplicationSettings; error?: Error }> {
 		try {
-			await upsertTypeManifestsFromAssets(options)
+			upsertTypeManifestsFromAssets(options)
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
@@ -524,82 +527,49 @@ function seedDefaultTypeManifests(assetManifests: TypeManifest[]): void {
 }
 
 /**
- * Update type manifests from bundled assets, optionally removing orphans.
+ * Update type manifests from bundled assets, optionally removing orphans. All writes (upserts and
+ * orphan deletes with their override pruning) run in ONE transaction: any failure rolls back the lot.
  */
-async function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): Promise<void> {
+function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): void {
 	// Always re-read JSON from disk so Settings → Reload picks up megarepo
 	// asset edits without requiring a backend restart.
 	const assetManifests = loadTypeManifestsFromAssets()
-
-	const { result: existingManifests } = await typeManifestMutations.read({})
-	const existingList = Array.isArray(existingManifests) ? existingManifests : []
-	const existingKeys = new Set(
-		existingList.map((manifest) => `${manifest.entityType}:${manifest.id}`)
-	)
-
-	const assetKeys = new Set<string>([
-		`${TypeManifestEntity.Rundown}:${defaultRundownManifest.id}`,
-		...assetManifests.map((manifest) => `${manifest.entityType}:${manifest.id}`)
-	])
-
-	const rundownKey = `${TypeManifestEntity.Rundown}:${defaultRundownManifest.id}`
-	if (existingKeys.has(rundownKey)) {
-		const { error: rundownUpdateError } = await typeManifestMutations.update({
-			id: defaultRundownManifest.id,
-			entityType: TypeManifestEntity.Rundown,
-			update: defaultRundownManifest
-		})
-		if (rundownUpdateError) {
-			console.error('Failed to update rundown typeManifest:', rundownUpdateError)
-			throw rundownUpdateError
-		}
-	} else {
-		const { error: rundownCreateError } = await typeManifestMutations.create({
-			id: defaultRundownManifest.id,
-			entityType: TypeManifestEntity.Rundown,
-			payload: defaultRundownManifest.payload
-		})
-		if (rundownCreateError) {
-			console.error('Failed to create rundown typeManifest:', rundownCreateError)
-			throw rundownCreateError
-		}
+	const rundown = {
+		id: defaultRundownManifest.id,
+		entityType: TypeManifestEntity.Rundown,
+		payload: defaultRundownManifest.payload
 	}
+	const keyOf = (m: { entityType: string; id: string }) => `${m.entityType}:${m.id}`
 
-	for (const typeManifest of assetManifests) {
-		const key = `${typeManifest.entityType}:${typeManifest.id}`
-		if (existingKeys.has(key)) {
-			const { error } = await typeManifestMutations.update({
-				id: typeManifest.id,
-				entityType: typeManifest.entityType,
-				update: typeManifest
-			})
-			if (error) {
-				console.error(`Failed to update typeManifest ${key}:`, error)
-				throw error
-			}
-		} else {
-			const { error } = await typeManifestMutations.create(typeManifest)
-			if (error) {
-				console.error(`Failed to create typeManifest ${key}:`, error)
-				throw error
+	inTransaction(() => {
+		const existingList = (
+			db.prepare(`SELECT id, entityType FROM typeManifests`).all() as Array<{
+				id: string
+				entityType: TypeManifestEntity
+			}>
+		).map((row) => ({ id: row.id, entityType: row.entityType }))
+		const existingKeys = new Set(existingList.map(keyOf))
+
+		// The rundown manifest is replaced wholesale from the bundled default.
+		const upserts = [
+			{ ...rundown, update: defaultRundownManifest },
+			...assetManifests.map((m) => ({ ...m, update: m }))
+		]
+		for (const { update, ...manifest } of upserts) {
+			if (existingKeys.has(keyOf(manifest))) {
+				updateTypeManifest({ id: manifest.id, entityType: manifest.entityType, update })
+			} else {
+				insertTypeManifest(manifest as MutationTypeManifestCreate)
 			}
 		}
-	}
 
-	if (options?.removeOrphans) {
-		for (const existing of existingList) {
-			const key = `${existing.entityType}:${existing.id}`
-			if (assetKeys.has(key)) continue
-			const { error } = await typeManifestMutations.delete({
-				id: existing.id,
-				entityType: existing.entityType
-			})
-			if (error) {
-				console.error(`Failed to delete orphan typeManifest ${key}:`, error)
-				throw error
+		if (options?.removeOrphans) {
+			const assetKeys = new Set([keyOf(rundown), ...assetManifests.map(keyOf)])
+			for (const existing of existingList) {
+				if (!assetKeys.has(keyOf(existing))) deleteTypeManifest(existing)
 			}
 		}
-	}
+	})
 }
 
 /**

@@ -50,6 +50,62 @@ export function insertTypeManifest(payload: MutationTypeManifestCreate): string 
 	return id
 }
 
+/**
+ * Synchronous full-replace update (no transaction of its own; call inside `inTransaction`). Throws
+ * on invalid input or a missing row. Returns the row's new key.
+ */
+export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
+	id: string
+	entityType: TypeManifestEntity
+} {
+	const update = { ...payload.update }
+	const currentEntityType = payload.entityType ?? update.entityType
+	if (!currentEntityType) throw new Error('Missing entityType for typeManifest update')
+	const nextId = update.id ?? payload.id
+	if (!nextId) throw new Error('TypeManifest id must not be empty')
+	const nextEntityType = update.entityType ?? currentEntityType
+	// Full replace (not json_patch) so removed fields / payload entries actually disappear.
+	const document: TypeManifest = {
+		...(update as TypeManifest),
+		id: nextId,
+		entityType: nextEntityType,
+		name: update.name ?? '',
+		shortName: update.shortName ?? '',
+		colour: update.colour ?? '#000000',
+		payload: update.payload ?? []
+	}
+	const result = db
+		.prepare(
+			`UPDATE typeManifests
+			SET document = json(?), id = ?, entityType = ?
+			WHERE id = ? AND entityType = ?;`
+		)
+		.run(JSON.stringify(document), nextId, nextEntityType, payload.id, currentEntityType)
+	if (result.changes === 0) throw new Error('No rows were updated')
+	// Renamed, or no longer a Piece: the old id's override must not outlive the Piece type.
+	if (
+		currentEntityType === TypeManifestEntity.Piece &&
+		(nextId !== payload.id || nextEntityType !== TypeManifestEntity.Piece)
+	) {
+		dropPieceVolumeDefaults([payload.id])
+	}
+	return { id: nextId, entityType: nextEntityType }
+}
+
+/** Synchronous delete (+ override retirement for Pieces); call inside `inTransaction`. */
+export function deleteTypeManifest(
+	payload: MutationTypeManifestDelete,
+	options?: { keepVolumeDefaults?: boolean }
+): void {
+	db.prepare(`DELETE FROM typeManifests WHERE id = ? AND entityType = ?;`).run(
+		payload.id,
+		payload.entityType
+	)
+	if (payload.entityType === TypeManifestEntity.Piece && !options?.keepVolumeDefaults) {
+		dropPieceVolumeDefaults([payload.id])
+	}
+}
+
 function mapRow(document: DBTypeManifest): TypeManifest {
 	return {
 		...JSON.parse(document.document),
@@ -143,56 +199,12 @@ export const mutations = {
 	async update(
 		payload: MutationTypeManifestUpdate
 	): Promise<{ result?: TypeManifest; error?: Error }> {
-		const update = { ...payload.update }
-		const currentEntityType = payload.entityType ?? update.entityType
-		if (!currentEntityType) {
-			return { error: new Error('Missing entityType for typeManifest update') }
-		}
-
-		const nextId = update.id ?? payload.id
-		if (!nextId) {
-			return { error: new Error('TypeManifest id must not be empty') }
-		}
-		const nextEntityType = update.entityType ?? currentEntityType
-		// Full replace (not json_patch) so removed fields / payload entries actually disappear.
-		const document: TypeManifest = {
-			...(update as TypeManifest),
-			id: nextId,
-			entityType: nextEntityType,
-			name: update.name ?? '',
-			shortName: update.shortName ?? '',
-			colour: update.colour ?? '#000000',
-			payload: update.payload ?? []
-		}
-
 		try {
-			const stmt = db.prepare(`
-			UPDATE typeManifests
-			SET document = json(?),
-			    id = ?,
-			    entityType = ?
-			WHERE id = ? AND entityType = ?;
-		`)
-
+			let target: { id: string; entityType: TypeManifestEntity } | undefined
 			inTransaction(() => {
-				const result = stmt.run(
-					JSON.stringify(document),
-					nextId,
-					nextEntityType,
-					payload.id,
-					currentEntityType
-				)
-				if (result.changes === 0) throw new Error('No rows were updated')
-				// Renamed, or no longer a Piece: the old id's override must not outlive the Piece type.
-				if (
-					currentEntityType === TypeManifestEntity.Piece &&
-					(nextId !== payload.id || nextEntityType !== TypeManifestEntity.Piece)
-				) {
-					dropPieceVolumeDefaults([payload.id])
-				}
+				target = updateTypeManifest(payload)
 			})
-
-			return this.readOne(nextId, nextEntityType)
+			return this.readOne(target!.id, target!.entityType)
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
@@ -204,17 +216,7 @@ export const mutations = {
 		options?: { keepVolumeDefaults?: boolean }
 	): Promise<{ error?: Error }> {
 		try {
-			const stmt = db.prepare(`
-				DELETE FROM typeManifests
-				WHERE id = ? AND entityType = ?;
-			`)
-
-			inTransaction(() => {
-				stmt.run(payload.id, payload.entityType)
-				if (payload.entityType === TypeManifestEntity.Piece && !options?.keepVolumeDefaults) {
-					dropPieceVolumeDefaults([payload.id])
-				}
-			})
+			inTransaction(() => deleteTypeManifest(payload, options))
 			return {}
 		} catch (e) {
 			console.error(e)
