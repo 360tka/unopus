@@ -59,3 +59,11 @@ export function payloadDefaultsForManifest(
 	}
 	return out
 }
+
+/** True when a new piece needs the site volume overrides: numeric `volume` field and no caller-supplied volume. */
+export function needsVolumeOverrides(
+	manifest: Pick<TypeManifest, 'payload'> | undefined | null,
+	callerPayload: Record<string, unknown> | undefined
+): boolean {
+	return hasVolumeField(manifest) && callerPayload?.[VOLUME_FIELD_ID] === undefined
+}

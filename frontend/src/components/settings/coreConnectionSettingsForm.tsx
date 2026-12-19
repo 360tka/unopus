@@ -6,7 +6,7 @@ import { CoreConnectionStatus, TypeManifestEntity } from '~backend/background/in
 import { effectiveVolumeDefault, hasVolumeField } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useAppDispatch, useAppSelector } from '~/store/app'
-import { updateSettings } from '~/store/settings'
+import { loadSettings, updateSettings } from '~/store/settings'
 import { ipcAPI } from '~/lib/IPC'
 import { useToasts } from '../toasts/useToasts'
 import { friendlyLabel } from '~/util/fieldLabels'
@@ -91,6 +91,16 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 					headerContent: 'Saving settings',
 					bodyContent: e instanceof Error ? e.message : 'Encountered an unexpected error'
 				})
+				// The write may have committed before the failure (lost ack, failed reconcile):
+				// show the server's actual state rather than the unsaved form.
+				try {
+					const actual = await dispatch(loadSettings()).unwrap()
+					if (actual && typeof actual === 'object' && Object.keys(actual).length > 0) {
+						form.reset(actual)
+					}
+				} catch (reloadError) {
+					console.error(reloadError)
+				}
 			}
 		}
 	})

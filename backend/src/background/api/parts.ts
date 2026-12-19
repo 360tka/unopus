@@ -14,9 +14,10 @@ import {
 	MutationPartCopyResult,
 	MutationPartCloneFromSegmentToSegment,
 	TypeManifestEntity,
-	type DefaultPieceTemplate
+	type DefaultPieceTemplate,
+	type TypeManifest
 } from '../interfaces'
-import { payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { needsVolumeOverrides, payloadDefaultsForManifest } from '../pieceVolumeDefaults'
 import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
 import {
@@ -283,6 +284,38 @@ export const mutations = {
 		if (!payload.rundownId || !payload.segmentId)
 			return { error: new Error('Missing rundown or segment id') }
 
+		// Resolve preset pieces + site volume overrides before any write, so a Settings
+		// fault fails the create instead of leaving a partial part.
+		let presetTemplates: DefaultPieceTemplate[] | undefined
+		let pieceManifestList: TypeManifest[] = []
+		let volumeOverrides: Record<string, number> | undefined
+		if (payload.fromPreset) {
+			presetTemplates =
+				payload.presetPieces !== undefined ?
+					payload.presetPieces
+				:	findTypeManifest(partTypeManifestList, document.partType as string)?.defaultPieces
+			if (presetTemplates?.length) {
+				const { result: pieceTypeManifests } = await typeManifestMutations.read({
+					entityType: TypeManifestEntity.Piece
+				})
+				pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
+				try {
+					if (
+						presetTemplates.some(
+							(t) =>
+								!t.optional &&
+								needsVolumeOverrides(findTypeManifest(pieceManifestList, t.pieceType), t.payload)
+						)
+					) {
+						volumeOverrides = readPieceVolumeDefaults()
+					}
+				} catch (e) {
+					console.error(e)
+					return { error: e as Error }
+				}
+			}
+		}
+
 		try {
 			const stmt = db.prepare(`
 				INSERT INTO parts (id,playlistId,rundownId,segmentId,document)
@@ -302,26 +335,15 @@ export const mutations = {
 			if (readError || !part) return { error: readError ?? new Error('Failed to read part') }
 
 			if (payload.fromPreset) {
-				const templates =
-					payload.presetPieces !== undefined ?
-						payload.presetPieces
-					:	findTypeManifest(partTypeManifestList, part.partType)?.defaultPieces
+				const templates = presetTemplates
 
 				if (templates?.length) {
-					const { result: pieceTypeManifests } = await typeManifestMutations.read({
-						entityType: TypeManifestEntity.Piece
-					})
-					const pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
-
 					for (const template of templates) {
 						if (template.optional) continue
 
 						const pieceManifest = findTypeManifest(pieceManifestList, template.pieceType)
 						const resolvedPieceType = pieceManifest?.id ?? template.pieceType
-						const payloadFromDefaults = payloadDefaultsForManifest(
-							pieceManifest,
-							readPieceVolumeDefaults()
-						)
+						const payloadFromDefaults = payloadDefaultsForManifest(pieceManifest, volumeOverrides)
 
 						const { result: createdPiece, error: pieceError } = await piecesMutations.create({
 							playlistId: part.playlistId,

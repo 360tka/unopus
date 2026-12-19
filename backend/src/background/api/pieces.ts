@@ -22,7 +22,7 @@ import type { AuthenticatedSocket } from '../auth/socketAuth'
 import type { SessionUser } from '../auth/types'
 import { forbidRundownMutation } from '../auth/roles'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
-import { payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { needsVolumeOverrides, payloadDefaultsForManifest } from '../pieceVolumeDefaults'
 import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { resolveSourceEnabled, trimSourceText } from '../sourcePayload'
 import { spliceReorder, resolveReorderTargetIndex } from '../util'
@@ -122,7 +122,11 @@ export const mutations = {
 					if (field.default !== undefined) payloadFromDefaults[field.id] = field.default
 				}
 			} else {
-				payloadFromDefaults = payloadDefaultsForManifest(pieceManifest, readPieceVolumeDefaults())
+				// Settings are read only when the default is actually needed.
+				payloadFromDefaults = payloadDefaultsForManifest(
+					pieceManifest,
+					needsVolumeOverrides(pieceManifest, payload.payload) ? readPieceVolumeDefaults() : undefined
+				)
 			}
 			const callerPayload = payload.payload ?? {}
 			const definedCallerPayload: Record<string, string | number | boolean> = {}

@@ -5,6 +5,7 @@ import { ManifestFieldType, TypeManifestEntity, type TypeManifest } from '../int
 import { mutations as settingsMutations } from './settings.js'
 import { mutations as typeManifestMutations } from './typeManifests.js'
 import { mutations as piecesMutations } from './pieces.js'
+import { mutations as partsMutations } from './parts.js'
 
 const PIECE_TYPE = 'vol-test-clip'
 const RUNDOWN = 'vol-test-rundown'
@@ -123,6 +124,52 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 		assert.ok(error)
 		const count = db.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = ?`).get(PART) as { n: number }
 		assert.equal(count.n, 0)
+	})
+
+	it('still succeeds when the caller supplies volume or the type has no volume field', async () => {
+		const NO_VOL = 'vol-test-novol'
+		await typeManifestMutations.create({
+			id: NO_VOL,
+			entityType: TypeManifestEntity.Piece,
+			name: 'No vol',
+			payload: []
+		} as unknown as TypeManifest)
+		const mute = mock.method(console, 'error', () => undefined)
+		try {
+			assert.equal((await createPiece({ volume: 0.4 })).payload.volume, 0.4)
+			const { error } = await piecesMutations.create({
+				playlistId: null,
+				rundownId: RUNDOWN,
+				segmentId: SEGMENT,
+				partId: PART,
+				name: 'p',
+				pieceType: NO_VOL
+			} as never)
+			assert.equal(error, undefined)
+		} finally {
+			mute.mock.restore()
+			db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(NO_VOL)
+		}
+	})
+
+	it('fails a preset part create before inserting the part', async () => {
+		const mute = mock.method(console, 'error', () => undefined)
+		const { result, error } = await partsMutations.create({
+			playlistId: null,
+			rundownId: RUNDOWN,
+			segmentId: SEGMENT,
+			id: 'vol-test-preset-part',
+			name: 'preset',
+			fromPreset: true,
+			presetPieces: [{ pieceType: PIECE_TYPE }]
+		} as never)
+		mute.mock.restore()
+		assert.equal(result, undefined)
+		assert.ok(error)
+		const n = db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE id = 'vol-test-preset-part'`).get() as {
+			n: number
+		}
+		assert.equal(n.n, 0)
 	})
 })
 
