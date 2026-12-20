@@ -8,7 +8,7 @@ import {
 	registerTypeManifestsHandlers
 } from './typeManifests.js'
 import { mutations as piecesMutations } from './pieces.js'
-import { mutations as partsMutations } from './parts.js'
+import { mutations as partsMutations, registerPartsHandlers } from './parts.js'
 import { registerSettingsHandlers } from './settings.js'
 import { createUser, updateUser } from '../auth/authStore.js'
 import { PIECE_TYPE_MANIFESTS } from '../manifest.js'
@@ -246,6 +246,29 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 				.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = 'vol-test-preset-part'`)
 				.get() as { n: number }
 			assert.equal(orphans.n, 0)
+
+			// When that cleanup fails too, the socket ack says so.
+			const failCreate = mock.method(piecesMutations, 'create', async () => ({
+				error: new Error('settings down')
+			}))
+			const failDelete = mock.method(partsMutations, 'delete', async () => ({
+				error: new Error('db locked')
+			}))
+			let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+			registerPartsHandlers(
+				{
+					data: { user: { role: 'editor' } },
+					on: (_e: string, h: typeof handler) => {
+						handler = h
+					}
+				} as unknown as Socket,
+				{} as Server
+			)
+			const ack = await new Promise<unknown>((resolve) => void handler('create', presetPart, resolve))
+			failCreate.mock.restore()
+			failDelete.mock.restore()
+			assert.match((ack as { error: string }).error, /settings down.*could not be removed.*db locked/)
+			await partsMutations.delete({ id: 'vol-test-preset-part' })
 
 			const created = mock.method(piecesMutations, 'create')
 			const ok = await partsMutations.create(presetPart)

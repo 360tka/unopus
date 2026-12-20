@@ -361,11 +361,16 @@ export const mutations = {
 						})
 						if (pieceError || !createdPiece) {
 							// Don't leave a half-built preset: remove the part and the pieces made so far.
-							await this.delete({ id: part.id })
+							const { error: cleanupError } = await this.delete({ id: part.id })
 							// An overlapping projection may already have published it; let recovery reconcile Core.
 							markSegmentStale(part.rundownId, part.segmentId)
+							const error =
+								pieceError ?? new Error(`Failed to materialize preset piece: ${template.pieceType}`)
+							if (!cleanupError) return { error }
 							return {
-								error: pieceError ?? new Error(`Failed to materialize preset piece: ${template.pieceType}`)
+								error: new Error(
+									`${error.message}. The incomplete part could not be removed (${cleanupError.message}); delete it before retrying.`
+								)
 							}
 						}
 					}
@@ -934,7 +939,12 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 							pieces: piecesResult.result
 						})
 					}
-					callback(result || error)
+					// Same contract as copy and move: a raw Error JSON-serializes to `{}`.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part create failed')
+						}
+					)
 				}
 				break
 			case IpcOperationType.Copy:
