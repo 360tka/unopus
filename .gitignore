@@ -47,3 +47,11 @@ ingest/
 # Fetched sofie megarepo assets (local / CI cache; not committed)
 .sofie-assets/
 artifacts/
+
+# Licensed brand fonts (Bauplan, Diform) must never be committed — supplied per
+# install at runtime via /brand-fonts (see backend/src/background/brandFonts.ts)
+Bauplan*.woff2
+Bauplan*.otf
+Diform*.woff2
+Diform*.otf
+/brand-fonts/

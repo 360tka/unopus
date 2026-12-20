@@ -4,7 +4,11 @@
 #
 # Trust model: fetch the exact pinned commit object (never a mutable branch/tag).
 # Git verifies the object graph for that commit; archive extraction is limited to
-# the runtime templates/fonts the backend mounts same-origin.
+# the runtime templates the backend mounts same-origin.
+#
+# Fonts are deliberately NOT extracted: Bauplan/Diform are commercially licensed
+# and this payload ends up in the public Docker image. Installs supply their own
+# licensed copies at runtime (see backend/src/background/brandFonts.ts).
 #
 # Bump: set PINNED_DEMO_ASSETS_REF to the new full commit SHA.
 set -euo pipefail
@@ -55,13 +59,12 @@ fi
 
 mkdir "$STAGE/payload"
 git -C "$STAGE/repo" archive --format=tar --output="$STAGE/payload.tar" "$DEMO_ASSETS_REF" \
-	template public/fonts
+	template
 tar -xf "$STAGE/payload.tar" -C "$STAGE/payload"
 
 for required in \
 	template/gfx/l3d-tema.html \
-	template/weather/animated/sunny.webp \
-	public/fonts; do
+	template/weather/animated/sunny.webp; do
 	if [[ ! -e "$STAGE/payload/$required" ]]; then
 		echo "sofie-demo-assets payload is missing $required" >&2
 		exit 1
