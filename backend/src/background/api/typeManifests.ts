@@ -295,6 +295,12 @@ export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 				break
 			case IpcOperationType.Delete:
 				{
+					// Socket deletes must name the manifest revision the operator reviewed, so a
+					// stale tab can't delete a recreated same-id type (and its volume override).
+					if (typeof payload?.expectedRevision !== 'string' || !payload.expectedRevision) {
+						callback(new Error('expectedRevision is required; reload the page and retry'))
+						break
+					}
 					const { error } = await mutations.delete(payload)
 					callback(error || true)
 				}

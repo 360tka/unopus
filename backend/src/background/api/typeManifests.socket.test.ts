@@ -35,8 +35,21 @@ describe('typeManifests socket role guard', () => {
 	}
 
 	it('lets viewers read and editors past the guard', async () => {
-		assert.ok(!((await call('viewer', IpcOperationType.Read, { entityType: 'piece' })) instanceof Error))
+		assert.ok(
+			!((await call('viewer', IpcOperationType.Read, { entityType: 'piece' })) instanceof Error)
+		)
 		const res = await call('editor', IpcOperationType.Update, {})
 		assert.doesNotMatch(String((res as Error).message), /Forbidden/)
+	})
+
+	it('requires expectedRevision on socket deletes', async () => {
+		for (const payload of [
+			{ id: 'x', entityType: 'piece' },
+			{ id: 'x', entityType: 'piece', expectedRevision: '' }
+		]) {
+			const res = await call('editor', IpcOperationType.Delete, payload)
+			assert.ok(res instanceof Error)
+			assert.match(res.message, /expectedRevision is required/)
+		}
 	})
 })
