@@ -39,17 +39,14 @@ RUN --mount=type=secret,id=demo_assets_token \
 ENV SOFIE_MEGAREPO_ASSETS=/app/.sofie-assets
 ENV DEMO_ASSETS_ROOT=/app/demo-assets-checkout
 
-# Build the app
-RUN yarn build
-
-# Optional PostHog source-map upload (readable error-tracking stack traces), with
-# hog — the PostHog CLI (posthog-cli is deprecated), pinned and installed with
+# Build the app, plus the optional PostHog source-map upload (readable error-tracking
+# stack traces), with hog — the PostHog CLI (posthog-cli is deprecated), pinned and installed with
 # --ignore-scripts (its binary ships as a platform optionalDependency, no install
 # scripts needed). Runs only when the
 # posthog_sourcemap_api_key (personal API key, scope error_tracking:write) and
 # posthog_project_id build secrets are non-empty; skipped otherwise. Secrets are
-# mounted, never stored in a layer. An upload failure never fails the build, and
-# .map files are always removed so they never ship in the image.
+# mounted, never stored in a layer. An upload failure never fails the build. Build,
+# upload and .map removal share one RUN, so no image layer ever contains the maps.
 ARG RELEASE_VERSION=unknown
 # Changes per CI rerun, so a failed upload is retried instead of served from layer cache.
 ARG UPLOAD_ATTEMPT=0
@@ -57,6 +54,8 @@ RUN --mount=type=secret,id=posthog_sourcemap_api_key \
 	--mount=type=secret,id=posthog_project_id \
 	K="$(cat /run/secrets/posthog_sourcemap_api_key 2>/dev/null || true)"; \
 	P="$(cat /run/secrets/posthog_project_id 2>/dev/null || true)"; \
+	if [ -n "$K" ] && [ -n "$P" ]; then export BUILD_SOURCEMAPS=true; fi; \
+	yarn build || exit 1; \
 	if [ -n "$K" ] && [ -n "$P" ]; then \
 		export HOG_PERSONAL_API_KEY="$K" HOG_PROJECT_ID="$P" HOG_HOST="https://eu.posthog.com"; \
 		REL="--release-name rundown-editor --release-version $RELEASE_VERSION"; \

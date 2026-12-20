@@ -7,9 +7,9 @@ import { TanStackRouterVite } from '@tanstack/router-plugin/vite'
 export default defineConfig({
 	base: './',
 	build: {
-		// 'hidden': emit .map files without a sourceMappingURL comment. They are only
-		// consumed by the optional PostHog upload (see Dockerfile) and never shipped.
-		sourcemap: 'hidden'
+		// Only the Docker build opts in: it uploads the maps to PostHog, then deletes them.
+		// Everywhere else dist is served as built, so maps would be public.
+		sourcemap: process.env.BUILD_SOURCEMAPS === 'true' ? 'hidden' : false
 	},
 	resolve: {
 		alias: {

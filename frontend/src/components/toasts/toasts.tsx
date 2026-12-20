@@ -29,7 +29,8 @@ const Toasts = forwardRef<ToastsHandle>((_props, ref) => {
 
 	return (
 		<ToastContainer position="bottom-center" containerPosition="fixed" className="mb-4">
-			{toasts.map((toast) => {
+			{/* Newest first in the DOM: the column-reverse container keeps it at the bottom, in view */}
+			{[...toasts].reverse().map((toast) => {
 				// const { onClose } = toast.toastProps ?? {}
 				// delete toast.toastProps?.onClose
 

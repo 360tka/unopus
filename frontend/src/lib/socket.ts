@@ -1,10 +1,13 @@
 import { io, Socket } from 'socket.io-client'
+import { recheckPosthogConfig } from '~/lib/posthog'
 
 let socket: Socket
 
 export const getSocket = (): Socket => {
 	if (!socket) {
 		socket = io({ path: '/socket.io', withCredentials: true })
+		// A backend restart is the only way its PostHog settings change.
+		socket.io.on('reconnect', () => void recheckPosthogConfig())
 	}
 	return socket
 }

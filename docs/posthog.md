@@ -25,6 +25,13 @@ The SPA fetches the unauthenticated `GET /api/client-config` at boot
 Only browser-safe values are returned. After login the user is identified by id
 (`username`, `role` only); logout calls `posthog.reset()`.
 
+The SDK normally starts once login state is known, so the first page view and the replay do
+not carry a previous user's identity. Exception: an app error caught before that starts it
+early so the error is reported, possibly under the last user's identity.
+
+Changing `POSTHOG_*` needs a backend restart. Open tabs re-read the config when their socket
+reconnects; if it changed (disabled, masking, host, …) they stop capturing until reloaded.
+
 ## What is captured
 
 - Browser: session replay, page views (hash route changes), uncaught exceptions, React
@@ -34,12 +41,13 @@ Only browser-safe values are returned. After login the user is identified by id
 
 ## Source maps (optional)
 
-`vite build` emits **hidden** source maps. The Dockerfile uploads them with
+Source maps are off unless `BUILD_SOURCEMAPS=true`, which only the Dockerfile sets, so direct
+`yarn build` deployments never serve them. The Dockerfile uploads them with
 [`hog`](https://posthog.com/docs/cli) (`error-tracking inject` + `upload --kind js`,
 release `rundown-editor` @ the git SHA) only when the repo secrets
 `POSTHOG_SOURCEMAP_API_KEY` (a personal API key with only `error_tracking:write`, for the
 one project) and `POSTHOG_PROJECT_ID` are set. Otherwise it is skipped. `*.map` files are
-always deleted, so none ship in the image. Upload goes straight from the CI runner to
+deleted in the same build layer, so none ship in the image. Upload goes straight from the CI runner to
 PostHog EU; the LAN proxy is for browsers only.
 
 ## Example
