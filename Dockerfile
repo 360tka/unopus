@@ -51,6 +51,8 @@ RUN yarn build
 # mounted, never stored in a layer. An upload failure never fails the build, and
 # .map files are always removed so they never ship in the image.
 ARG RELEASE_VERSION=unknown
+# Changes per CI rerun, so a failed upload is retried instead of served from layer cache.
+ARG UPLOAD_ATTEMPT=0
 RUN --mount=type=secret,id=posthog_sourcemap_api_key \
 	--mount=type=secret,id=posthog_project_id \
 	K="$(cat /run/secrets/posthog_sourcemap_api_key 2>/dev/null || true)"; \

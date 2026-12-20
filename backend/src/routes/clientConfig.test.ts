@@ -70,6 +70,9 @@ describe('GET /api/client-config', () => {
 			process.env.POSTHOG_KEY = 'phc_x'
 			process.env.POSTHOG_API_HOST = 'http://10.0.0.1:3020'
 			process.env.POSTHOG_SERVER_API_HOST = 'http://internal:8000'
+			delete process.env.POSTHOG_MASK_TEXT
+			delete process.env.POSTHOG_UI_HOST
+			delete process.env.POSTHOG_ENVIRONMENT
 			resetPosthogConfigForTests()
 			res = await fetch(url)
 			assert.deepEqual(await res.json(), {

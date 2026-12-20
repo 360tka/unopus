@@ -10,7 +10,6 @@ export interface PosthogClientConfig {
 	environment?: string
 }
 
-let instance: PostHog | null = null
 let started: Promise<PostHog | null> | null = null
 let identifiedId: string | null = null
 
@@ -24,7 +23,8 @@ export function buildPosthogOptions(cfg: PosthogClientConfig) {
 		api_host: cfg.apiHost,
 		...(cfg.uiHost ? { ui_host: cfg.uiHost } : {}),
 		person_profiles: 'identified_only' as const,
-		capture_pageview: 'history_change' as const,
+		// Hash router: 'history_change' alone only tracks the path, which never changes here.
+		capture_pageview: { path: true, hash: true },
 		autocapture: false,
 		capture_exceptions: true,
 		session_recording: {
@@ -56,7 +56,6 @@ export function initPosthog(): Promise<PostHog | null> {
 			app: 'rundown-editor',
 			...(cfg.environment ? { environment: cfg.environment } : {})
 		})
-		instance = posthog
 		return posthog
 	})()
 	return started
@@ -70,7 +69,8 @@ export function syncPosthogUser(user: AuthUser | null): void {
 			if (identifiedId === user.id) return
 			identifiedId = user.id
 			ph.identify(user.id, { username: user.username, role: user.role })
-		} else if (identifiedId) {
+		} else if (identifiedId || ph.get_property('$user_state') === 'identified') {
+			// The SDK persists the identity across reloads; identifiedId does not.
 			identifiedId = null
 			ph.reset()
 		}
@@ -78,7 +78,9 @@ export function syncPosthogUser(user: AuthUser | null): void {
 }
 
 export function captureException(error: unknown, extra?: Record<string, unknown>): void {
-	// Only after init completed; errors before then are caught by capture_exceptions
-	// once the SDK is up, and nothing is queued when disabled.
-	instance?.captureException(error, extra)
+	// Waits for a pending init; dropped when PostHog is disabled or failed to load.
+	void started?.then(
+		(ph) => ph?.captureException(error, extra),
+		() => undefined
+	)
 }

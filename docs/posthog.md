@@ -13,6 +13,9 @@ network calls, `posthog-js` is never even downloaded by the browser.
 | `POSTHOG_MASK_TEXT` | `true` ⇒ replay masks all text. Inputs (incl. passwords) are always masked. Note the script editor is contenteditable, so script text is recorded unless this is `true`. |
 | `POSTHOG_ENVIRONMENT` | Optional; registered as super property `environment`. |
 
+With an `http://` host, replay (including script text unless masked) and user identity
+cross the network unencrypted. Use that only on a trusted LAN; otherwise use `https://`.
+
 Every event carries `app: 'rundown-editor'`.
 
 ## How config reaches the browser
