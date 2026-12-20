@@ -6,6 +6,11 @@ import { TanStackRouterVite } from '@tanstack/router-plugin/vite'
 // https://vite.dev/config/
 export default defineConfig({
 	base: './',
+	build: {
+		// Only the Docker build opts in: it uploads the maps to PostHog, then deletes them.
+		// Everywhere else dist is served as built, so maps would be public.
+		sourcemap: process.env.BUILD_SOURCEMAPS === 'true' ? 'hidden' : false
+	},
 	resolve: {
 		alias: {
 			'~': path.resolve(__dirname, './src/'),
@@ -46,6 +51,11 @@ export default defineConfig({
 				changeOrigin: true
 			},
 			'/fonts': {
+				target: 'http://127.0.0.1:3010',
+				changeOrigin: true
+			},
+			// Licensed brand fonts, served by the backend from the install (never bundled)
+			'/brand-fonts': {
 				target: 'http://127.0.0.1:3010',
 				changeOrigin: true
 			},

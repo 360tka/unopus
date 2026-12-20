@@ -1,14 +1,23 @@
 /* Unopus Material-inspired broadcast rundown theme */
 
+/* List / overview / settings screens: airy, centred, card-based (AI Reels) */
 .app-page {
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow: auto;
-	padding: 0.75rem 1rem 1.25rem;
+	padding: 28px 32px 48px;
 }
 
 .app-page__inner {
-	max-width: none;
+	max-width: 1280px;
+	margin: 0 auto;
+	animation: re-fade-up 0.22s ease both;
+}
+
+@media (max-width: 700px) {
+	.app-page {
+		padding: 16px;
+	}
 }
 
 .app-page__toolbar {
@@ -376,7 +385,7 @@
 	.story-table-header,
 	.story-row {
 		display: grid;
-		grid-template-columns: 6.75rem 4.5rem minmax(0, 1fr) 3.25rem minmax(8rem, 11rem);
+		grid-template-columns: 6.75rem 6.25rem minmax(0, 1fr) 3.25rem minmax(8rem, 11rem);
 		align-items: center;
 		gap: 0.35rem;
 	}
@@ -386,30 +395,34 @@
 		top: 0;
 		z-index: 1;
 		background: var(--re-surface-inset);
-		color: var(--re-text-subtle);
-		font-size: 0.58rem;
-		font-weight: 700;
-		letter-spacing: 0.07em;
+		color: var(--re-text-muted);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
 		text-transform: uppercase;
-		padding: 0.3rem 0.55rem;
+		padding: 6px 10px;
 		border-bottom: 1px solid var(--re-border);
 	}
 
 	.story-row {
 		cursor: pointer;
-		padding: 0.28rem 0.55rem;
+		padding: 6px 10px;
 		border-bottom: 1px solid var(--re-border-subtle);
 		border-left: 3px solid transparent;
 		color: var(--re-text);
-		min-height: 2rem;
+		min-height: 2.4rem;
+		transition:
+			box-shadow 0.15s,
+			background-color 0.15s;
 
 		&:hover {
 			filter: brightness(1.06);
 		}
 
+		/* Selected = 2px brand-blue border + light blue fill (AI Reels .vybrana-rel) */
 		&.active {
-			box-shadow: inset 0 0 0 1px var(--re-accent);
-			background: color-mix(in srgb, var(--re-accent) 10%, transparent) !important;
+			box-shadow: inset 0 0 0 2px var(--re-focus);
+			background: color-mix(in srgb, var(--re-accent) 14%, var(--re-surface-1)) !important;
 		}
 
 		&.story-row--skipped,
@@ -421,15 +434,17 @@
 			text-decoration: line-through;
 		}
 
+		/* Someone else is editing = dashed orange border */
 		&.story-row--locked {
-			outline: 1px dashed var(--re-accent);
-			outline-offset: -1px;
+			outline: 2px dashed var(--re-status-warn-border);
+			outline-offset: -2px;
 		}
 
+		/* Live = solid orange border on a warm tint */
 		&.story-row--on-air {
-			outline: 2px solid #c62828;
+			outline: 2px solid var(--re-status-warn-border);
 			outline-offset: -2px;
-			background: color-mix(in srgb, #c62828 12%, transparent);
+			background: color-mix(in srgb, var(--re-warning) 14%, var(--re-surface-1));
 		}
 	}
 
@@ -563,12 +578,12 @@
 		border: 1px solid var(--re-border);
 		background: transparent;
 		color: var(--re-text-muted);
-		border-radius: var(--re-radius-sm);
-		font-size: 0.72rem;
-		font-weight: 800;
+		border-radius: var(--re-radius-pill);
+		font-size: 11px;
+		font-weight: 700;
 		letter-spacing: 0.04em;
 		line-height: 1;
-		padding: 0.22rem 0.3rem;
+		padding: 4px 8px;
 		cursor: pointer;
 
 		&:hover {
@@ -594,13 +609,15 @@
 		justify-content: center;
 		gap: 0.22rem;
 		min-width: 2.4rem;
-		padding: 0.14rem 0.32rem;
-		border-radius: var(--re-radius-sm);
-		font-size: 0.64rem;
-		font-weight: 800;
-		letter-spacing: 0.04em;
+		max-width: 100%;
+		padding: 3px 8px;
+		border-radius: var(--re-radius-pill);
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.02em;
 		text-transform: uppercase;
 		color: var(--re-text-on-chip);
+		overflow: hidden;
 		line-height: 1.15;
 
 		&__icon {
@@ -616,13 +633,12 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 0.2rem;
-	font-size: 0.62rem;
-	font-weight: 700;
-	letter-spacing: 0.02em;
-	color: var(--re-accent);
-	background: var(--re-accent-subtle);
-	border-radius: var(--re-radius-sm);
-	padding: 0.05rem 0.35rem;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--re-status-warn-fg);
+	background: var(--re-status-warn-bg);
+	border-radius: var(--re-radius-pill);
+	padding: 2px 8px;
 
 	svg {
 		width: 0.7em;
@@ -635,13 +651,24 @@
 	flex-shrink: 0;
 	display: inline-flex;
 	align-items: center;
-	font-size: 0.58rem;
-	font-weight: 800;
-	letter-spacing: 0.06em;
-	color: #fff;
-	background: #c62828;
-	border-radius: var(--re-radius-sm);
-	padding: 0.08rem 0.35rem;
+	gap: 5px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	color: #24252a;
+	background: var(--re-warning);
+	border-radius: var(--re-radius-pill);
+	padding: 2px 8px;
+
+	/* pulsing "running" dot */
+	&::before {
+		content: '';
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: #24252a;
+		animation: re-pulse 1s ease-in-out infinite alternate;
+	}
 }
 
 .story-table-empty {
@@ -1183,12 +1210,12 @@
 }
 
 .sidebar-segment--on-air > .segment-header-row {
-	box-shadow: inset 3px 0 0 #c62828;
+	box-shadow: inset 3px 0 0 var(--re-warning);
 }
 
 .sidebar-segment--on-air .segment-part-type-bar,
 .sidebar-segment--on-air .segment-content {
-	border-left-color: color-mix(in srgb, #c62828 55%, var(--re-border));
+	border-left-color: color-mix(in srgb, var(--re-warning) 55%, var(--re-border));
 }
 
 .sidebar-segment--selected > .segment-header-row {
@@ -1206,7 +1233,7 @@
 }
 
 .sidebar-segment--selected.sidebar-segment--on-air > .segment-header-row {
-	box-shadow: inset 3px 0 0 #c62828;
+	box-shadow: inset 3px 0 0 var(--re-warning);
 }
 
 .segment-header-row {

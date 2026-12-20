@@ -21,11 +21,13 @@ import { registerEditsRoutes } from './routes/edits'
 import { registerMediaRoutes } from './routes/media'
 import { registerReadinessRoutes } from './routes/readiness'
 import { registerCoreDiagnosticsRoutes } from './routes/coreDiagnostics'
+import { captureServerException } from './background/posthogConfig'
 import { registerConfigRoutes } from './routes/config'
 import { registerDailyGenerationRoutes } from './routes/dailyGeneration'
 import { registerWeatherRoutes } from './routes/weather'
 import { registerPresenceHandlers } from './background/api/presence'
 import { listCachedPlayoutUpdates } from './background/playoutLockService'
+import { describeBrandFonts, findBrandFontFile } from './background/brandFonts'
 import {
 	getBundledGfxTemplatesRoot,
 	getDemoAssetsRepoRoot,
@@ -35,7 +37,7 @@ import {
 
 const frontendPath = path.resolve(__dirname, '../../frontend/dist')
 
-const PUBLIC_API_PREFIXES = ['/api/auth/login']
+const PUBLIC_API_PREFIXES = ['/api/auth/login', '/api/client-config']
 
 /** SSE clients of the GFX editor page (`/events`) — get a reload nudge on file changes. */
 const gfxEditorEventClients = new Set<Response>()
@@ -241,9 +243,24 @@ export async function initSocketServer(port: number = 3010) {
 		// real templates/fonts it edits. Probed once here — the mounted checkout is
 		// the one /api/config advertises.
 		const demoAssetsCheckout = getDemoAssetsRepoRoot()
-		if (demoAssetsCheckout) {
-			app.use('/fonts', express.static(path.join(demoAssetsCheckout, 'public', 'fonts')))
+
+		// Licensed 360tka brand fonts — supplied per install at runtime, never shipped
+		// in this repo/image (see background/brandFonts.ts). Public so the login page
+		// can use them; only whitelisted file names are served.
+		//   /brand-fonts/<file>              → Unopus UI
+		//   /fonts/<Family>/WOFF2/<file>     → GFX editor (sofie-demo-assets layout)
+		const sendBrandFont = (fileName: string, res: Response) => {
+			const file = findBrandFontFile(fileName)
+			if (!file) {
+				res.status(404).type('text/plain').send('Brand font not available')
+				return
+			}
+			res.setHeader('Cache-Control', 'public, max-age=86400')
+			res.type('font/woff2').sendFile(file)
 		}
+		app.get('/brand-fonts/:file', (req, res) => sendBrandFont(req.params.file, res))
+		app.get('/fonts/:family/WOFF2/:file', (req, res) => sendBrandFont(req.params.file, res))
+		console.log(describeBrandFonts())
 		const gfxEditorRoot = getGfxEditorRoot()
 		if (gfxEditorRoot && demoAssetsCheckout) {
 			console.log(`GFX editor: ${gfxEditorRoot} (templates: ${demoAssetsCheckout})`)
@@ -334,6 +351,22 @@ export async function initSocketServer(port: number = 3010) {
 					next(err)
 				}
 			})
+		})
+
+		// Central error handler (4-arg signature required by Express).
+		app.use((err: unknown, req: express.Request, res: Response, next: express.NextFunction) => {
+			const status =
+				typeof (err as { status?: unknown })?.status === 'number'
+					? (err as { status: number }).status
+					: 500
+			// 4xx (bad JSON bodies, etc.) are client mistakes, not server errors.
+			if (status >= 500) captureServerException(err, { path: req.path, method: req.method })
+			if (res.headersSent) {
+				next(err)
+				return
+			}
+			if (status >= 500) console.error(err)
+			res.status(status).json({ error: status >= 500 ? 'Internal server error' : 'Bad request' })
 		})
 
 		server.listen(port, () => {

@@ -11,6 +11,7 @@ import { routeTree } from './routeTree.gen'
 import { DndProvider } from 'react-dnd'
 import { HTML5Backend } from 'react-dnd-html5-backend'
 import './main.scss'
+import { captureException } from '~/lib/posthog'
 
 initTheme()
 
@@ -19,6 +20,7 @@ const hashHistory = createHashHistory() // Use hash history, to make it work pro
 const router = createRouter({
 	routeTree,
 	history: hashHistory,
+	defaultOnCatch: (error) => captureException(error, { source: 'router' }),
 	context: {
 		store
 	}

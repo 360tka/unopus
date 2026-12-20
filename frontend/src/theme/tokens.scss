@@ -2,165 +2,261 @@
  * Semantic theme tokens — always use paired surface + text tokens.
  * Never set `color` without a matching surface token on the same element.
  *
- * Material-inspired broadcast / newsroom palette: dense, dark navy base,
- * saturated accents only on chips, badges, and status.
+ * Design language: 360tka / AI Reels. One brand blue does the work
+ * (primary #1A66E0, focus/accent #2C7DFF, selected tint #EAF2FF); status is a
+ * fixed set of pairs (tinted bg + dark fg): green = ready, orange = live /
+ * needs a person, red = errors only. Light theme is the AI Reels palette
+ * exactly; dark theme is derived from the same hues on navy-neutral surfaces.
  */
+
+/*
+ * 360tka brand faces: Bauplan = headings + logo, Diform = everything else.
+ * They are commercially licensed, so the files are NOT in this repo or image:
+ * an installed copy (local()) wins, else the backend serves the install's own
+ * licensed files at /brand-fonts/ (see backend/src/background/brandFonts.ts),
+ * else the font stacks below fall back to system fonts.
+ */
+@font-face {
+	font-family: Bauplan;
+	src:
+		local('Bauplan Heavy'),
+		local('Bauplan-Heavy'),
+		url('/brand-fonts/Bauplan-Heavy.woff2') format('woff2');
+	font-weight: 600 900;
+	font-display: swap;
+}
+@font-face {
+	font-family: Bauplan;
+	src:
+		local('Bauplan Regular'),
+		local('Bauplan-Regular'),
+		url('/brand-fonts/Bauplan-Regular.woff2') format('woff2');
+	font-weight: 100 500;
+	font-display: swap;
+}
+@font-face {
+	font-family: Diform;
+	src:
+		local('Diform Regular'),
+		local('Diform-Regular'),
+		url('/brand-fonts/Diform-Regular.woff2') format('woff2');
+	font-weight: 100 500;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: Diform;
+	src: url('/brand-fonts/Diform-RegularItalic.woff2') format('woff2');
+	font-weight: 100 500;
+	font-style: italic;
+	font-display: swap;
+}
+@font-face {
+	font-family: Diform;
+	src:
+		local('Diform Bold'),
+		local('Diform-Bold'),
+		url('/brand-fonts/Diform-Bold.woff2') format('woff2');
+	font-weight: 600 900;
+	font-style: normal;
+	font-display: swap;
+}
+
+/* Theme-independent tokens: shape, type, layout */
+[data-theme='dark'],
+[data-theme='light'] {
+	--re-sidebar-width: 14.5rem;
+	--re-sidebar-collapsed-width: 3.25rem;
+	--re-header-height: 3.4rem;
+	--re-radius-sm: 6px;
+	--re-radius-md: 8px;
+	--re-radius-lg: 12px;
+	--re-radius-pill: 999px;
+	--re-font-body:
+		Diform, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+	--re-font-heading: Bauplan, Diform, system-ui, sans-serif;
+	--re-font-mono:
+		ui-monospace, 'SF Mono', 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
+	--re-shadow-overlay: 0 6px 24px rgb(0 0 0 / 25%);
+}
 
 [data-theme='dark'] {
 	color-scheme: dark;
 
-	--re-bg: #0f1218;
-	--re-surface-0: #0b0e14;
-	--re-surface-1: #161a22;
-	--re-surface-2: #1c212c;
-	--re-surface-inset: #12161e;
-	--re-border: #2a3140;
-	--re-border-subtle: rgb(42 49 64 / 55%);
+	--re-bg: #0e1117;
+	--re-surface-0: #0b0e13;
+	--re-surface-1: #161a21;
+	--re-surface-2: #1d222b;
+	--re-surface-inset: #12151b;
+	--re-border: #2f3542;
+	--re-border-subtle: rgb(47 53 66 / 60%);
 
-	--re-text: #e7ecf4;
-	--re-text-muted: #93a0b5;
-	--re-text-subtle: #8490a3;
+	--re-text: #e9ecf1;
+	--re-text-muted: #a1a9b7;
+	--re-text-subtle: #8a93a3;
 	--re-text-on-accent: #ffffff;
 	--re-text-on-chip: #ffffff;
-	--re-text-on-preview: #e7ecf4;
+	--re-text-on-preview: #e9ecf1;
 
-	--re-link: #7aafff;
-	--re-link-hover: #a8c9ff;
-	--re-accent: #3d8bfd;
-	--re-accent-subtle: #1a3358;
-	--re-focus: #3d8bfd;
+	--re-link: #6fa6ff;
+	--re-link-hover: #9cc2ff;
+	--re-accent: #2c7dff;
+	--re-accent-strong: #1a66e0;
+	--re-accent-subtle: #13284a;
+	--re-focus: #2c7dff;
 
-	--re-row-hover: #222836;
-	--re-row-active: #1a3358;
+	--re-row-hover: #1f2530;
+	--re-row-active: #13284a;
 	--re-preview-bg: #080a0e;
 	--re-type-tint-mix: 18%;
 
-	--re-btn-subtle-bg: #1a1f2a;
-	--re-btn-subtle-fg: #c5cddb;
-	--re-btn-subtle-border: #3a4255;
+	--re-btn-subtle-bg: #1a1f28;
+	--re-btn-subtle-fg: #c9d0dc;
+	--re-btn-subtle-border: #3a4150;
 	--re-btn-subtle-hover-fg: #ffffff;
 
-	--re-status-ready-bg: #163d2a;
-	--re-status-ready-fg: #b8f0d0;
-	--re-status-ready-border: #2ea05a;
+	--re-status-ready-bg: #133222;
+	--re-status-ready-fg: #9ee0b8;
+	--re-status-ready-border: #2e9e5b;
 
-	--re-status-notready-bg: #4a1a1a;
-	--re-status-notready-fg: #ffc9c9;
-	--re-status-notready-border: #c93c3c;
+	--re-status-notready-bg: #3d1a14;
+	--re-status-notready-fg: #ffb4a3;
+	--re-status-notready-border: #d2462a;
 
-	--re-status-na-bg: #232836;
-	--re-status-na-fg: #93a0b5;
-	--re-status-na-border: #3a4255;
+	--re-status-warn-bg: #3a2a08;
+	--re-status-warn-fg: #ffcf70;
+	--re-status-warn-border: #f5a300;
 
-	--re-sync-ok: #2ea05a;
-	--re-sync-pending: #e6a817;
-	--re-sync-error: #dc3545;
+	--re-status-na-bg: #1f232c;
+	--re-status-na-fg: #a1a9b7;
+	--re-status-na-border: #3a4150;
 
-	--re-danger: #e53935;
-	--re-danger-hover: #ef5350;
-	--re-warning: #e6a817;
-	--re-success: #2ea05a;
+	--re-sync-ok: #3dbe74;
+	--re-sync-pending: #f5a300;
+	--re-sync-error: #e5553a;
 
-	--re-rundown-bar-bg: #161a22;
-	--re-rundown-bar-fg: #e7ecf4;
+	--re-danger: #e0402a;
+	--re-danger-hover: #ea5a44;
+	--re-warning: #f5a300;
+	--re-success: #3dbe74;
 
-	--re-card-bg: #161a22;
-	--re-card-border: #2a3140;
-	--re-modal-bg: #161a22;
-	--re-modal-fg: #e7ecf4;
+	--re-rundown-bar-bg: #161a21;
+	--re-rundown-bar-fg: #e9ecf1;
 
-	--re-sidebar-width: 14.5rem;
-	--re-sidebar-collapsed-width: 3.25rem;
-	--re-header-height: 2.55rem;
-	--re-radius-sm: 2px;
-	--re-radius-md: 3px;
-	--re-font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
+	--re-card-bg: #161a21;
+	--re-card-border: #232833;
+	--re-modal-bg: #161a21;
+	--re-modal-fg: #e9ecf1;
+	--re-toast-bg: #e9ecf1;
+	--re-toast-fg: #24252a;
 }
 
 [data-theme='light'] {
 	color-scheme: light;
 
-	--re-bg: #dfe4ec;
-	--re-surface-0: #d4dae4;
-	--re-surface-1: #f4f6f9;
-	--re-surface-2: #e9eef5;
-	--re-surface-inset: #d8dee8;
-	--re-border: #b7c1cf;
-	--re-border-subtle: rgb(0 0 0 / 10%);
+	--re-bg: #eeeeee;
+	--re-surface-0: #ffffff;
+	--re-surface-1: #ffffff;
+	--re-surface-2: #f6f6f6;
+	--re-surface-inset: #f6f6f6;
+	--re-border: #d0d0d0;
+	--re-border-subtle: #e2e2e2;
 
-	--re-text: #152033;
-	--re-text-muted: #4d5b70;
-	--re-text-subtle: #556274;
+	--re-text: #24252a;
+	--re-text-muted: #5c5d63;
+	--re-text-subtle: #5c5d63;
 	--re-text-on-accent: #ffffff;
 	--re-text-on-chip: #ffffff;
-	--re-text-on-preview: #e7ecf4;
+	--re-text-on-preview: #e9ecf1;
 
-	--re-link: #1450c0;
-	--re-link-hover: #0d3f9e;
-	--re-accent: #1450c0;
-	--re-accent-subtle: #d5e3fb;
-	--re-focus: #1450c0;
+	--re-link: #1a66e0;
+	--re-link-hover: #0f4fb8;
+	--re-accent: #1a66e0;
+	--re-accent-strong: #1a66e0;
+	--re-accent-subtle: #eaf2ff;
+	--re-focus: #2c7dff;
 
-	--re-row-hover: #dbe3ef;
-	--re-row-active: #c9d7f0;
-	--re-preview-bg: #152033;
-	--re-type-tint-mix: 12%;
+	--re-row-hover: #f4f7fd;
+	--re-row-active: #eaf2ff;
+	--re-preview-bg: #24252a;
+	--re-type-tint-mix: 10%;
 
-	--re-btn-subtle-bg: #e4e9f1;
-	--re-btn-subtle-fg: #3d4a5c;
-	--re-btn-subtle-border: #aeb8c7;
-	--re-btn-subtle-hover-fg: #152033;
+	--re-btn-subtle-bg: #ffffff;
+	--re-btn-subtle-fg: #3a3b40;
+	--re-btn-subtle-border: #d0d0d0;
+	--re-btn-subtle-hover-fg: #1a66e0;
 
-	--re-status-ready-bg: #cfe9d7;
-	--re-status-ready-fg: #0f5132;
-	--re-status-ready-border: #6da98a;
+	--re-status-ready-bg: #e3f1e8;
+	--re-status-ready-fg: #1e6b3d;
+	--re-status-ready-border: #8fc9a4;
 
-	--re-status-notready-bg: #f3cfd2;
-	--re-status-notready-fg: #842029;
-	--re-status-notready-border: #d97882;
+	--re-status-notready-bg: #fde4de;
+	--re-status-notready-fg: #a3290f;
+	--re-status-notready-border: #e8a090;
 
-	--re-status-na-bg: #e1e5eb;
-	--re-status-na-fg: #4d5b70;
-	--re-status-na-border: #c0c7d1;
+	--re-status-warn-bg: #fff1d1;
+	--re-status-warn-fg: #8a5300;
+	--re-status-warn-border: #f5a300;
 
-	--re-sync-ok: #198754;
-	--re-sync-pending: #b8860b;
-	--re-sync-error: #dc3545;
+	--re-status-na-bg: #eeeeee;
+	--re-status-na-fg: #5c5d63;
+	--re-status-na-border: #d0d0d0;
 
-	--re-danger: #dc3545;
-	--re-danger-hover: #bb2d3b;
-	--re-warning: #b8860b;
-	--re-success: #198754;
+	--re-sync-ok: #2e9e5b;
+	--re-sync-pending: #f5a300;
+	--re-sync-error: #e0321a;
 
-	--re-rundown-bar-bg: #f4f6f9;
-	--re-rundown-bar-fg: #152033;
+	--re-danger: #c4321a;
+	--re-danger-hover: #a3290f;
+	--re-warning: #f5a300;
+	--re-success: #1e6b3d;
 
-	--re-card-bg: #f4f6f9;
-	--re-card-border: #b7c1cf;
-	--re-modal-bg: #f4f6f9;
-	--re-modal-fg: #152033;
+	--re-rundown-bar-bg: #ffffff;
+	--re-rundown-bar-fg: #24252a;
 
-	--re-sidebar-width: 14.5rem;
-	--re-sidebar-collapsed-width: 3.25rem;
-	--re-header-height: 2.55rem;
-	--re-radius-sm: 2px;
-	--re-radius-md: 3px;
-	--re-font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
+	--re-card-bg: #ffffff;
+	--re-card-border: transparent;
+	--re-modal-bg: #ffffff;
+	--re-modal-fg: #24252a;
+	--re-toast-bg: #24252a;
+	--re-toast-fg: #ffffff;
 }
 
 html,
 body {
 	background: var(--re-bg);
 	color: var(--re-text);
-	font-family:
-		'Segoe UI',
-		system-ui,
-		-apple-system,
-		BlinkMacSystemFont,
-		'Roboto',
-		'Helvetica Neue',
-		sans-serif;
+	font-family: var(--re-font-body);
 	font-size: 14px;
-	line-height: 1.35;
+	line-height: 1.4;
 	-webkit-font-smoothing: antialiased;
+}
+
+@keyframes re-fade-up {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes re-pulse {
+	from {
+		opacity: 0.45;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none !important;
+		transition: none !important;
+	}
 }

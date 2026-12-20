@@ -6,3 +6,10 @@ dist
 *.log
 data
 data.db
+
+# Licensed brand fonts stay out of the image (mounted at runtime, see .gitignore)
+**/Bauplan*.woff2
+**/Bauplan*.otf
+**/Diform*.woff2
+**/Diform*.otf
+brand-fonts

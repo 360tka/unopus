@@ -160,7 +160,7 @@ volumes:
   # - /mnt/nas/sofie-demo-template:/app/gfx-templates:ro
 ```
 
-The graphics editor is committed in `gfx-editor/` and served by the backend at `/preview` on the same port — no second container or process. The Docker image also bundles a pinned, commit-verified `template/` + fonts payload from `sofie-demo-assets`; `DEMO_ASSETS_ROOT` can point at a host checkout instead (mount it read-write if editor saves should persist).
+The graphics editor is committed in `gfx-editor/` and served by the backend at `/preview` on the same port — no second container or process. The Docker image also bundles a pinned, commit-verified `template/` payload from `sofie-demo-assets` (templates only — no fonts, see [Brand fonts](#brand-fonts)); `DEMO_ASSETS_ROOT` can point at a host checkout instead (mount it read-write if editor saves should persist).
 
 `sofie-demo-assets` is private, so Docker builds need a read token. Release CI reads the `DEMO_ASSETS_READ_TOKEN` repository secret as a BuildKit secret (never written to the image); local builds use `DEMO_ASSETS_READ_TOKEN=… docker compose build`. The resulting image contains the private templates — keep the GHCR package private if those assets must not be public.
 
@@ -190,6 +190,9 @@ location /template/ {
 location /fonts/ {
     proxy_pass http://127.0.0.1:3010;
 }
+location /brand-fonts/ {
+    proxy_pass http://127.0.0.1:3010;
+}
 location /events {
     proxy_pass http://127.0.0.1:3010;
     # SSE reload events must not sit in the proxy buffer
@@ -212,6 +215,25 @@ Alternatively, proxy all traffic to the Node backend (`yarn start` on port 3010)
 
 For template development, point `DEMO_ASSETS_ROOT` at a writable [sofie-demo-assets](https://github.com/tojemoc/sofie-demo-assets) checkout and open `/preview` on the Rundown Editor host. Template edits reload the editor preview automatically; animation defaults saved in the editor are written back to that checkout with backups.
 
+### Brand fonts
+
+The UI and the GFX editor use the 360tka brand faces **Bauplan** and **Diform**. They are
+commercially licensed, so this public repository and its Docker image **do not contain
+them**. Each install supplies its own licensed copies at runtime; without them the UI
+falls back to system fonts (same sizes and weights).
+
+Copy these files into `{INGEST_MEDIA_ROOT}/brand-fonts/` (e.g. the NAS share — no compose
+change needed), or mount any folder and set `BRAND_FONTS_DIR`:
+
+```text
+Bauplan-Regular.woff2  Bauplan-Heavy.woff2
+Diform-Regular.woff2   Diform-RegularItalic.woff2   Diform-Bold.woff2
+```
+
+The backend serves them at `/brand-fonts/<file>` (UI) and `/fonts/<Family>/WOFF2/<file>`
+(GFX editor) and logs `Brand fonts: …` at startup to say whether it found them. Never
+commit font files here — `.gitignore` blocks `Bauplan*` / `Diform*`.
+
 Pieces exported to Sofie use:
 
 ```json
@@ -223,6 +245,10 @@ Pieces exported to Sofie use:
 ```
 
 Undefined `start` is treated as timeline position `0`, not AdLib.
+
+### PostHog (optional)
+
+Session replay + error tracking, configured via runtime `POSTHOG_*` env vars. See [docs/posthog.md](docs/posthog.md).
 
 ### Making a new release
 

@@ -1,5 +1,6 @@
 import type { Application, Request, Response } from 'express'
 import { getUserFromSession, parseSessionCookie } from '../background/auth/authStore'
+import { getPosthogClientConfig } from '../background/posthogConfig'
 import {
 	getDemoAssetsRepoRoot,
 	getGfxEditorBaseUrl,
@@ -27,6 +28,13 @@ function getSessionUser(req: Request) {
  * @param app - The Express application instance.
  */
 export function registerConfigRoutes(app: Application): void {
+	// Public (listed in PUBLIC_API_PREFIXES): read before login so the login page is
+	// recorded. Browser-safe subset only — never add secrets here. `posthog: null` = disabled.
+	app.get('/api/client-config', (_req: Request, res: Response) => {
+		res.set('Cache-Control', 'no-store')
+		res.json({ posthog: getPosthogClientConfig() })
+	})
+
 	app.get('/api/config', (req: Request, res: Response) => {
 		if (!getSessionUser(req)) {
 			res.status(401).json({ error: 'Not authenticated' })
