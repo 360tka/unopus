@@ -6,10 +6,10 @@
 	height: var(--re-header-height);
 	max-height: var(--re-header-height);
 	overflow: hidden;
-	padding: 0 0.55rem 0 0.65rem;
+	padding: 0 0.85rem 0 0.95rem;
 	background: var(--re-surface-1);
 	color: var(--re-text);
-	font-size: 0.78rem;
+	font-size: 13px;
 
 	&__left {
 		display: flex;
@@ -25,9 +25,10 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35rem;
-		font-weight: 700;
-		font-size: 0.95rem;
-		letter-spacing: 0.02em;
+		font-family: var(--re-font-heading);
+		font-weight: 800;
+		font-size: 19px;
+		letter-spacing: -0.02em;
 		color: var(--re-text);
 		text-decoration: none;
 		line-height: 1;
@@ -68,7 +69,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 0.75rem;
+		gap: 1.25rem;
 		flex-shrink: 0;
 		height: 100%;
 	}
@@ -92,7 +93,7 @@
 		align-items: center;
 		gap: 0.3rem;
 		min-width: 0;
-		max-width: 11rem;
+		max-width: 20rem;
 		flex-shrink: 1;
 		overflow: hidden;
 		height: 100%;
@@ -103,22 +104,21 @@
 		align-items: center;
 		gap: 0.3rem;
 		font-weight: 600;
-		font-size: 0.75rem;
+		font-size: 14px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		min-width: 0;
 	}
 
-
 	&__icon-btn {
 		all: unset;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 1.45rem;
-		height: 1.45rem;
-		border-radius: var(--re-radius-sm);
+		width: 30px;
+		height: 30px;
+		border-radius: var(--re-radius-md);
 		color: var(--re-text-muted);
 		cursor: pointer;
 		flex-shrink: 0;
@@ -165,12 +165,12 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 1.4rem;
-		height: 1.4rem;
+		width: 30px;
+		height: 30px;
 		border-radius: 50%;
-		background: var(--re-accent);
+		background: var(--re-accent-strong);
 		color: var(--re-text-on-accent);
-		font-size: 0.58rem;
+		font-size: 11px;
 		font-weight: 700;
 		letter-spacing: 0.02em;
 		flex-shrink: 0;
@@ -186,10 +186,10 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.25rem;
-		font-size: 0.66rem;
+		font-size: 13px;
 		font-weight: 600;
 		color: var(--re-link);
-		padding: 0.1rem 0.2rem;
+		padding: 4px 6px;
 		border-radius: var(--re-radius-sm);
 		white-space: nowrap;
 		flex-shrink: 0;
@@ -212,10 +212,10 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		min-width: 1.45rem;
-		height: 1.45rem;
+		min-width: 30px;
+		height: 30px;
 		padding: 0;
-		font-size: 0.72rem;
+		font-size: 13px;
 		flex-shrink: 0;
 	}
 
@@ -263,13 +263,27 @@
 	}
 }
 
+/* Narrower screens: put timing right after the logo so the right-hand side
+   (status pills, rundown name with its date) gets all the spare width
+   instead of half of it going to an empty left column. */
+@media (max-width: 1500px) {
+	.duopus-navbar {
+		grid-template-columns: auto auto minmax(0, 1fr);
+		column-gap: 1.25rem;
+	}
+
+	.duopus-navbar__center {
+		justify-self: start;
+	}
+}
+
 .status-pill {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
-	padding: 0.1rem 0.32rem;
-	border-radius: var(--re-radius-sm);
-	font-size: 0.62rem;
+	padding: 3px 9px;
+	border-radius: var(--re-radius-pill);
+	font-size: 11.5px;
 	font-weight: 600;
 	white-space: nowrap;
 	border: 1px solid transparent;
@@ -298,18 +312,19 @@
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
+	gap: 1px;
 	line-height: 1.1;
 	min-width: 0;
 
 	&__label {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.18rem;
-		font-size: 0.52rem;
+		gap: 0.25rem;
+		font-size: 10.5px;
 		font-weight: 600;
 		letter-spacing: 0.04em;
 		text-transform: uppercase;
-		color: var(--re-text-subtle);
+		color: var(--re-text-muted);
 		white-space: nowrap;
 
 		svg {
@@ -323,25 +338,50 @@
 	}
 
 	&__value {
-		font-family: var(--re-font-mono);
-		font-size: 0.74rem;
+		font-size: 14px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		color: var(--re-text);
 		white-space: nowrap;
 	}
 
-	&--alert &__value {
-		color: var(--re-danger);
+	/* The two numbers an editor watches: current length and over/under */
+	&--hero &__value {
+		font-size: 23px;
+		font-weight: 700;
+		letter-spacing: -0.01em;
+		line-height: 1.05;
+	}
+
+	&--diff {
+		padding: 1px 12px 2px;
+		border-radius: var(--re-radius-md);
+		border: 1px solid transparent;
+	}
+
+	&--diff-ok {
+		background: var(--re-status-ready-bg);
+		border-color: var(--re-status-ready-border);
+
+		.timing-cell__label,
+		.timing-cell__value {
+			color: var(--re-status-ready-fg);
+		}
+	}
+
+	&--diff-over,
+	&--diff-under {
+		background: var(--re-status-warn-bg);
+		border-color: var(--re-status-warn-border);
+
+		.timing-cell__label,
+		.timing-cell__value {
+			color: var(--re-status-warn-fg);
+		}
 	}
 }
 
 @media (max-width: 1400px) {
-	.duopus-navbar__status .status-pill {
-		max-width: 5.5rem;
-		overflow: hidden;
-	}
-
 	.duopus-navbar__logout-text {
 		display: none;
 	}
@@ -364,8 +404,19 @@
 		display: inline;
 	}
 
-	.duopus-navbar__rundown-meta {
-		max-width: 7.5rem;
+	/* Collapse pills to their icon (full text stays in the tooltip) rather than
+	   cutting words in half */
+	.duopus-navbar__status .status-pill {
+		padding: 3px 7px;
+	}
+
+	.duopus-navbar__status .status-pill__text {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
 	}
 
 	.duopus-navbar__type-link span {

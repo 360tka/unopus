@@ -255,7 +255,7 @@ export function RundownListGrouped({ rundowns }: RundownListGroupedProps) {
 		<div className="rundown-list-grouped">
 			{sortedGroups.map((group) => (
 				<section key={group.label} className="mb-4">
-					<h2 className="h5 text-muted mb-3">{group.label}</h2>
+					<h2 className="mb-3">{group.label}</h2>
 					<Row xs={1} md={2} lg={3} className="g-3">
 						{group.rundowns.map((rundown) => {
 							const storyCount = stats[rundown.id]?.partCount ?? 0

@@ -2,6 +2,17 @@
 [data-theme='light'] {
 	--bs-body-bg: var(--re-bg);
 	--bs-body-color: var(--re-text);
+	--bs-body-font-family: var(--re-font-body);
+	--bs-body-line-height: 1.4;
+	--bs-font-monospace: var(--re-font-mono);
+	--bs-primary: var(--re-accent-strong);
+	--bs-primary-rgb: 26, 102, 224;
+	--bs-border-radius: var(--re-radius-md);
+	--bs-border-radius-sm: var(--re-radius-sm);
+	--bs-border-radius-lg: var(--re-radius-lg);
+	--bs-border-radius-xl: var(--re-radius-lg);
+	--bs-border-radius-pill: var(--re-radius-pill);
+	--bs-focus-ring-color: rgb(44 125 255 / 25%);
 	--bs-secondary-color: var(--re-text-muted);
 	--bs-tertiary-color: var(--re-text-subtle);
 	--bs-emphasis-color: var(--re-text);
@@ -91,7 +102,7 @@
 	background-color: var(--re-surface-1);
 	color: var(--re-text);
 	border-color: var(--re-focus);
-	box-shadow: 0 0 0 0.2rem color-mix(in srgb, var(--re-focus) 25%, transparent);
+	box-shadow: 0 0 0 3px rgb(44 125 255 / 15%);
 }
 
 [data-theme='dark'] .dropdown-menu,
@@ -110,4 +121,280 @@
 [data-theme='light'] .dropdown-item:hover {
 	background-color: var(--re-row-hover);
 	color: var(--re-text);
+}
+
+h1,
+h2 {
+	font-family: var(--re-font-heading);
+	font-weight: 800;
+	letter-spacing: -0.02em;
+}
+
+h1 {
+	font-size: 1.75rem; /* 24.5px */
+}
+
+h2 {
+	font-size: 1.43rem; /* 20px */
+}
+
+:focus-visible {
+	outline: 3px solid var(--re-focus);
+	outline-offset: 2px;
+}
+
+/* ── AI Reels design language: controls ─────────────────────────────── */
+
+[data-theme='dark'] .card,
+[data-theme='light'] .card {
+	--bs-card-border-radius: var(--re-radius-lg);
+	--bs-card-inner-border-radius: calc(var(--re-radius-lg) - 1px);
+}
+
+/* Buttons: 36px in dense editing panes, 44px on list/settings screens,
+   52px for the single main action (.btn-lg). Radius 8, press = scale(.98). */
+.btn {
+	--bs-btn-padding-y: 6.5px;
+	--bs-btn-padding-x: 14px;
+	--bs-btn-font-weight: 600;
+	--bs-btn-border-radius: var(--re-radius-md);
+	--bs-btn-focus-box-shadow: 0 0 0 3px rgb(44 125 255 / 25%);
+	transition:
+		background-color 0.15s,
+		border-color 0.15s,
+		box-shadow 0.15s,
+		color 0.15s,
+		transform 0.08s;
+
+	&:not(:disabled):active {
+		transform: scale(0.98);
+	}
+}
+
+.btn-sm {
+	--bs-btn-padding-y: 3px;
+	--bs-btn-padding-x: 10px;
+	--bs-btn-font-size: 13px;
+	--bs-btn-border-radius: var(--re-radius-sm);
+}
+
+.btn-lg {
+	--bs-btn-padding-y: 13px;
+	--bs-btn-padding-x: 22px;
+	--bs-btn-font-size: 16px;
+	--bs-btn-font-weight: 700;
+	--bs-btn-border-radius: 10px;
+}
+
+.app-page .btn:not(.btn-sm):not(.btn-lg):not(.btn-link) {
+	--bs-btn-padding-y: 10.5px;
+	--bs-btn-padding-x: 18px;
+}
+
+[data-theme='dark'] .btn-primary,
+[data-theme='light'] .btn-primary {
+	--bs-btn-bg: var(--re-accent-strong);
+	--bs-btn-border-color: var(--re-accent-strong);
+	--bs-btn-color: #fff;
+	--bs-btn-hover-bg: #1558c4;
+	--bs-btn-hover-border-color: #1558c4;
+	--bs-btn-hover-color: #fff;
+	--bs-btn-active-bg: #124ead;
+	--bs-btn-active-border-color: #124ead;
+	--bs-btn-disabled-bg: #a9c4f2;
+	--bs-btn-disabled-border-color: #a9c4f2;
+	--bs-btn-disabled-color: #fff;
+
+	&:not(:disabled):hover {
+		box-shadow: 0 4px 14px rgb(26 102 224 / 28%);
+	}
+}
+
+[data-theme='dark'] .btn-primary {
+	--bs-btn-disabled-bg: #24416e;
+	--bs-btn-disabled-border-color: #24416e;
+	--bs-btn-disabled-color: #9aa9c2;
+}
+
+/* Secondary = white (surface) with grey border that turns blue on hover */
+[data-theme='dark'] .btn-secondary,
+[data-theme='light'] .btn-secondary,
+[data-theme='dark'] .btn-outline-primary,
+[data-theme='light'] .btn-outline-primary {
+	--bs-btn-bg: var(--re-btn-subtle-bg);
+	--bs-btn-color: var(--re-btn-subtle-fg);
+	--bs-btn-border-color: var(--re-btn-subtle-border);
+	--bs-btn-hover-bg: var(--re-btn-subtle-bg);
+	--bs-btn-hover-color: var(--re-btn-subtle-hover-fg);
+	--bs-btn-hover-border-color: var(--re-focus);
+	--bs-btn-active-bg: var(--re-accent-subtle);
+	--bs-btn-active-color: var(--re-link);
+	--bs-btn-active-border-color: var(--re-accent);
+	--bs-btn-disabled-bg: var(--re-btn-subtle-bg);
+	--bs-btn-disabled-color: var(--re-text-subtle);
+	--bs-btn-disabled-border-color: var(--re-border-subtle);
+}
+
+[data-theme='dark'] .btn-outline-primary,
+[data-theme='light'] .btn-outline-primary {
+	--bs-btn-color: var(--re-link);
+}
+
+[data-theme='dark'] .btn-danger,
+[data-theme='light'] .btn-danger {
+	--bs-btn-bg: var(--re-danger);
+	--bs-btn-border-color: var(--re-danger);
+	--bs-btn-hover-bg: var(--re-danger-hover);
+	--bs-btn-hover-border-color: var(--re-danger-hover);
+	--bs-btn-active-bg: var(--re-danger-hover);
+	--bs-btn-active-border-color: var(--re-danger-hover);
+}
+
+[data-theme='dark'] .btn-outline-danger,
+[data-theme='light'] .btn-outline-danger {
+	--bs-btn-color: var(--re-status-notready-fg);
+	--bs-btn-border-color: var(--re-status-notready-border);
+	--bs-btn-hover-bg: var(--re-status-notready-bg);
+	--bs-btn-hover-color: var(--re-status-notready-fg);
+	--bs-btn-hover-border-color: var(--re-danger);
+}
+
+[data-theme='dark'] .btn-warning,
+[data-theme='light'] .btn-warning {
+	--bs-btn-bg: var(--re-warning);
+	--bs-btn-border-color: var(--re-warning);
+	--bs-btn-color: #24252a;
+	--bs-btn-hover-bg: #e09500;
+	--bs-btn-hover-border-color: #e09500;
+	--bs-btn-hover-color: #24252a;
+}
+
+[data-theme='dark'] .btn-success,
+[data-theme='light'] .btn-success {
+	--bs-btn-bg: #1e6b3d;
+	--bs-btn-border-color: #1e6b3d;
+	--bs-btn-hover-bg: #185a33;
+	--bs-btn-hover-border-color: #185a33;
+}
+
+.btn-link {
+	--bs-btn-font-weight: 600;
+}
+
+/* Inputs: radius 8, blue border + soft 3px ring on focus */
+.form-control,
+.form-select {
+	border-radius: var(--re-radius-md);
+	padding-top: 6.5px;
+	padding-bottom: 6.5px;
+}
+
+.form-control-sm,
+.form-select-sm {
+	border-radius: var(--re-radius-sm);
+	padding-top: 3px;
+	padding-bottom: 3px;
+}
+
+[data-theme='dark'] .form-control:focus,
+[data-theme='light'] .form-control:focus,
+[data-theme='dark'] .form-select:focus,
+[data-theme='light'] .form-select:focus {
+	box-shadow: 0 0 0 3px rgb(44 125 255 / 15%);
+	outline: none;
+}
+
+[data-theme='dark'] .form-check-input:checked,
+[data-theme='light'] .form-check-input:checked {
+	background-color: var(--re-accent-strong);
+	border-color: var(--re-accent-strong);
+}
+
+.form-check-input:focus {
+	border-color: var(--re-focus);
+	box-shadow: 0 0 0 3px rgb(44 125 255 / 25%);
+}
+
+.form-label {
+	font-weight: 600;
+	margin-bottom: 6px;
+}
+
+.form-text {
+	color: var(--re-text-muted);
+	font-size: 12px;
+}
+
+/* Badges = pills */
+.badge {
+	--bs-badge-border-radius: var(--re-radius-pill);
+	--bs-badge-font-weight: 600;
+	--bs-badge-padding-x: 0.65em;
+}
+
+/* Modals: white (surface) radius-12 on a soft scrim, gentle entry */
+[data-theme='dark'] .modal-content,
+[data-theme='light'] .modal-content {
+	--bs-modal-border-radius: var(--re-radius-lg);
+	border: 0;
+	box-shadow: var(--re-shadow-overlay);
+}
+
+.modal-backdrop {
+	--bs-backdrop-bg: #24252a;
+	--bs-backdrop-opacity: 0.45;
+}
+
+.modal-title {
+	font-family: var(--re-font-heading);
+	font-weight: 800;
+	letter-spacing: -0.02em;
+	font-size: 20px;
+}
+
+.modal.show .modal-dialog {
+	animation: re-fade-up 0.18s ease-out;
+}
+
+[data-theme='dark'] .dropdown-menu,
+[data-theme='light'] .dropdown-menu {
+	--bs-dropdown-border-radius: var(--re-radius-md);
+	box-shadow: var(--re-shadow-overlay);
+}
+
+/* Toasts: dark bottom-centre pill-ish card with an inline action */
+.toast {
+	--bs-toast-bg: var(--re-toast-bg);
+	--bs-toast-color: var(--re-toast-fg);
+	--bs-toast-header-bg: transparent;
+	--bs-toast-header-color: var(--re-toast-fg);
+	--bs-toast-header-border-color: color-mix(in srgb, var(--re-toast-fg) 15%, transparent);
+	--bs-toast-border-width: 0;
+	--bs-toast-border-radius: 10px;
+	--bs-toast-box-shadow: var(--re-shadow-overlay);
+	font-size: 14px;
+	animation: re-fade-up 0.22s ease both;
+
+	.btn-close {
+		filter: none;
+	}
+}
+
+[data-theme='light'] .toast .btn-close {
+	filter: invert(1) grayscale(100%) brightness(200%);
+}
+
+.toast-header strong,
+.toast-header {
+	font-weight: 600;
+}
+
+/* Focus is always visible: 3px brand-blue outline, as in AI Reels */
+.btn:focus-visible,
+.nav-link:focus-visible,
+.dropdown-item:focus-visible,
+.form-check-input:focus-visible {
+	outline: 3px solid var(--re-focus);
+	outline-offset: 2px;
+	box-shadow: none;
 }
