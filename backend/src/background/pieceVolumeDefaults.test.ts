@@ -75,6 +75,8 @@ describe('overrides are bound to the manifest instance', () => {
 	it('reads a legacy bare-number override as unbound', () => {
 		const legacy = { 'ilu-zaver': 0.25 } as unknown as Parameters<typeof effectiveVolumeDefault>[1]
 		assert.equal(effectiveVolumeDefault(manifest, legacy), 0.25)
+		const outOfRange = { 'ilu-zaver': 2 } as unknown as Parameters<typeof effectiveVolumeDefault>[1]
+		assert.equal(effectiveVolumeDefault(manifest, outOfRange), 1)
 	})
 })
 

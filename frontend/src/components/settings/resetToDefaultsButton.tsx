@@ -25,7 +25,8 @@ export function ResetToDefaults() {
 					window.location.reload()
 					return
 				}
-				// Committed, but a follow-up read failed: explain and let the user reload when ready.
+				// Committed, but a follow-up read failed: close the dialog, explain, and let the user reload.
+				handleDeleteClose()
 				toasts.show({
 					headerContent: 'Reset done',
 					bodyContent: reloadToastBody(warning),
