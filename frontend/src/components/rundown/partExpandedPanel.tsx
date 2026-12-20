@@ -4,6 +4,7 @@ import type { Part, Piece } from '~backend/background/interfaces'
 import { TypeManifestEntity } from '~backend/background/interfaces'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { updatePart } from '~/store/parts'
+import { errorMessage } from '~/lib/errorMessage'
 import { addNewPiece, updatePiece } from '~/store/pieces'
 import { useToasts } from '../toasts/useToasts'
 import { ScriptReadingCounter } from './scriptReadingCounter'
@@ -173,7 +174,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 			console.error(e)
 			toasts.show({
 				headerContent: 'Adding piece',
-				bodyContent: 'Encountered an unexpected error'
+				bodyContent: errorMessage(e, 'Encountered an unexpected error')
 			})
 		}
 	}

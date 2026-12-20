@@ -563,7 +563,12 @@ export function registerPiecesHandlers(socket: Socket, io: Server) {
 				{
 					const editor = (socket as AuthenticatedSocket).data.user
 					const { result, error } = await handleCreatePiece(payload, io, editor)
-					callback(result || error)
+					// A raw Error JSON-serializes to `{}`, which the editor cannot tell apart from a Piece.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Piece create failed')
+						}
+					)
 				}
 				break
 			case IpcOperationType.Copy:

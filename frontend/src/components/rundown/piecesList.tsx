@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { BsLockFill } from 'react-icons/bs'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import './piecesList.scss'
+import { errorMessage } from '~/lib/errorMessage'
 import { addNewPiece, copyPiece, reorderPieces } from '~/store/pieces'
 import type { Part, Piece } from '~backend/background/interfaces'
 import { TypeManifestEntity } from '~backend/background/interfaces'
@@ -394,7 +395,7 @@ function NewPieceButtons({ part, existingPieces }: { part: Part; existingPieces:
 				console.error(e)
 				toasts.show({
 					headerContent: 'Adding piece',
-					bodyContent: 'Encountered an unexpected error'
+					bodyContent: errorMessage(e, 'Encountered an unexpected error')
 				})
 			})
 	}

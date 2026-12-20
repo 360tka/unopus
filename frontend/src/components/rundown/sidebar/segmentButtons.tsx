@@ -4,6 +4,7 @@ import { Stack } from 'react-bootstrap'
 import { IconImport, IconPlus, IconSegment } from '~/components/icons/broadcastIcons'
 import { useToasts } from '~/components/toasts/useToasts'
 import { useAppDispatch, useAppSelector } from '~/store/app'
+import { errorMessage } from '~/lib/errorMessage'
 import { addNewSegment } from '~/store/segments'
 import { toolbarManifests } from '~/util/typeManifest'
 import { TypeManifestEntity } from '~backend/background/interfaces'
@@ -58,7 +59,7 @@ export function SegmentButtons({
 				console.error(e)
 				toasts.show({
 					headerContent: 'Adding segment',
-					bodyContent: 'Encountered an unexpected error'
+					bodyContent: errorMessage(e, 'Encountered an unexpected error')
 				})
 			})
 	}

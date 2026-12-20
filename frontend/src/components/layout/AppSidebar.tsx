@@ -17,6 +17,7 @@ import {
 import { useToasts } from '~/components/toasts/useToasts'
 import { ipcAPI } from '~/lib/IPC'
 import { useAppDispatch, useAppSelector } from '~/store/app'
+import { errorMessage } from '~/lib/errorMessage'
 import { addNewRundown, importRundown } from '~/store/rundowns'
 import { canEditRundown } from '~/util/roles'
 import { verifyImportIsRundown } from '~/util/verifyImport'
@@ -133,18 +134,25 @@ export function AppSidebar() {
 						})
 					} else {
 						try {
-							await dispatch(
+							const { failures } = await dispatch(
 								importRundown({
 									...serializedRundown,
 									isTemplate: isTemplatesTab
 								})
 							).unwrap()
+							if (failures.length > 0) {
+								console.error('Import failures', failures)
+								toasts.show({
+									headerContent: 'Importing rundown',
+									bodyContent: `The rundown is incomplete: ${failures.length} item${failures.length === 1 ? '' : 's'} could not be imported (${failures[0]}${failures.length > 1 ? ', …' : ''}). To try again, delete the rundown first.`
+								})
+							}
 							await navigate({ to: `/rundown/${serializedRundown.rundown.id}` })
 						} catch (e) {
 							console.error(e)
 							toasts.show({
 								headerContent: 'Importing rundown',
-								bodyContent: 'Encountered an unexpected error'
+								bodyContent: errorMessage(e, 'Encountered an unexpected error')
 							})
 						}
 					}

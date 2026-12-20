@@ -882,7 +882,7 @@ describe('manifest instance identity', () => {
 		assert.notEqual(second.instanceId, first.instanceId)
 	})
 
-	it('keeps the instance across edits and renames, ignoring a client-supplied one', async () => {
+	it('keeps the instance across edits, starts a new one on rename, ignoring a client-supplied one', async () => {
 		const before = await load()
 		await typeManifestMutations.update({
 			...key,
@@ -894,7 +894,9 @@ describe('manifest instance identity', () => {
 			update: { ...manifest, id: 'vol-test-renamed' } as TypeManifest
 		})
 		try {
-			assert.equal(renamed.result?.instanceId, before.instanceId)
+			assert.ok(renamed.result?.instanceId)
+			assert.notEqual(renamed.result?.instanceId, 'forged')
+			assert.notEqual(renamed.result?.instanceId, before.instanceId)
 		} finally {
 			db.prepare(`DELETE FROM typeManifests WHERE id = 'vol-test-renamed'`).run()
 		}
@@ -950,6 +952,19 @@ describe('manifest instance identity', () => {
 		assert.deepEqual(res.result?.pieceVolumeDefaults, current)
 		const cleared = await settingsMutations.update({ pieceVolumeDefaults: {} })
 		assert.deepEqual(cleared.result?.pieceVolumeDefaults, {}, 'an absent id is still a removal')
+	})
+
+	it('a stale settings save cannot restore an override after renaming away and back', async () => {
+		const old = await load()
+		const bound = { [PIECE_TYPE]: { volume: 0.2, instanceId: old.instanceId } }
+		await settingsMutations.create({})
+		await settingsMutations.update({ pieceVolumeDefaults: bound })
+		const away = { ...manifest, id: 'vol-test-renamed' } as TypeManifest
+		assert.equal((await typeManifestMutations.update({ ...key, update: away })).error, undefined)
+		const back = await typeManifestMutations.update({ ...key, id: away.id, update: manifest })
+		assert.equal(back.error, undefined)
+		const res = await settingsMutations.update({ pieceVolumeDefaults: bound })
+		assert.deepEqual(res.result?.pieceVolumeDefaults, {})
 	})
 
 	it('an override applies only to the matching instance, and is bound on save', async () => {

@@ -23,3 +23,10 @@ export function assertSettingsAck(ack: unknown): string | undefined {
 		typeof error === 'string' && error ? error : 'The server did not confirm the change'
 	)
 }
+
+/** Create acks are the created row, or `{ error }` when refused. Throws unless the row came back. */
+export function assertCreated<T extends { id: string }>(ack: T | undefined, fallback: string): T {
+	if (typeof ack?.id === 'string') return ack
+	const error = (ack as { error?: unknown } | undefined)?.error
+	throw new Error(typeof error === 'string' && error ? error : fallback)
+}

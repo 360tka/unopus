@@ -97,7 +97,8 @@ export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
 	const nextId = update.id ?? payload.id
 	if (!nextId) throw new Error('TypeManifest id must not be empty')
 	const nextEntityType = update.entityType ?? currentEntityType
-	// The row's instance survives edits and renames; only a delete + create makes a new one.
+	// The row's instance survives edits under the same key. A rename or type change retires the old
+	// key's override, so it starts a new instance: a stale form can't restore it after renaming back.
 	const storedText = assertManifestRevision(
 		payload.id,
 		currentEntityType,
@@ -105,7 +106,9 @@ export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
 		false
 	)
 	if (storedText === undefined) throw new Error('No rows were updated')
-	const instanceId = (JSON.parse(storedText) as { instanceId?: string }).instanceId ?? uuid()
+	const sameKey = nextId === payload.id && nextEntityType === currentEntityType
+	const storedInstanceId = (JSON.parse(storedText) as { instanceId?: string }).instanceId
+	const instanceId = (sameKey && storedInstanceId) || uuid()
 	// Full replace (not json_patch) so removed fields / payload entries actually disappear.
 	const document: TypeManifest = {
 		...(update as TypeManifest),
