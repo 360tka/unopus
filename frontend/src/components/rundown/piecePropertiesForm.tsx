@@ -40,6 +40,7 @@ import {
 	resolvePieceName,
 	previewPayloadSnapshotKey
 } from '~/util/pieceName'
+import { overrideVolumeFor } from '~backend/background/pieceVolumeDefaults'
 import { omitUntouchedVolume } from '~/util/untouchedVolume'
 import { fetchWhisperUrl, transcribeMedia } from '~/lib/mediaApi'
 import { resolvePartAutoName } from '~/util/partAutoName'
@@ -215,9 +216,13 @@ function PayloadField({
 	piece: Piece
 	durationFromMediaRef: React.MutableRefObject<'none' | 'set' | 'clear'>
 }) {
-	const siteVolumeDefault = useAppSelector(
-		(state) => state.settings.settings?.pieceVolumeDefaults?.[piece.pieceType]
+	const pieceManifest = useAppSelector((state) =>
+		state.typeManifests.manifests?.find(
+			(m) => m.entityType === TypeManifestEntity.Piece && m.id === piece.pieceType
+		)
 	)
+	const siteOverrides = useAppSelector((state) => state.settings.settings?.pieceVolumeDefaults)
+	const siteVolumeDefault = pieceManifest ? overrideVolumeFor(pieceManifest, siteOverrides) : undefined
 	const volumeFallback =
 		siteVolumeDefault ?? (typeof fieldInfo.default === 'number' ? fieldInfo.default : 1)
 	return (

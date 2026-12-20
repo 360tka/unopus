@@ -8,6 +8,8 @@ type DeleteButtonWrapperProps = {
 	disabled: boolean
 	onDelete: () => Promise<unknown>
 	onSuccessNavigate?: () => void
+	/** Custom failure toast body for a known error; undefined falls back to the generic message. */
+	errorContent?: (error: unknown) => string | React.JSX.Element | undefined
 	renderButton?: (props: {
 		onClick: (e: React.MouseEvent) => void
 		disabled: boolean
@@ -20,6 +22,7 @@ export function DeleteButtonWrapper({
 	disabled,
 	onDelete,
 	onSuccessNavigate,
+	errorContent,
 	renderButton,
 	...rest
 }: DeleteButtonWrapperProps) {
@@ -49,9 +52,11 @@ export function DeleteButtonWrapper({
 			})
 			.catch((e) => {
 				console.error(e)
+				const custom = errorContent?.(e)
 				toasts.show({
 					headerContent: toastHeader,
-					bodyContent: 'Encountered an unexpected error'
+					bodyContent: custom ?? 'Encountered an unexpected error',
+					...(custom ? { autohide: 0 } : {})
 				})
 			})
 	}

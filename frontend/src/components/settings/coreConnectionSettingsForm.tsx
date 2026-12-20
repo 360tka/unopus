@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Alert, Button, ButtonGroup, Form } from 'react-bootstrap'
 import type { ApplicationSettings } from '~backend/background/interfaces'
 import { CoreConnectionStatus, TypeManifestEntity } from '~backend/background/interfaces'
-import { effectiveVolumeDefault, hasVolumeField } from '~backend/background/pieceVolumeDefaults'
+import { effectiveVolumeDefault, hasVolumeField, overrideVolumeFor } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { loadSettings, updateSettings } from '~/store/settings'
@@ -605,7 +605,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 									)}
 									{volumePieceTypes.map((pt) => {
 										const manifestDefault = effectiveVolumeDefault(pt, undefined)
-										const override = overrides[pt.id]
+										const override = overrideVolumeFor(pt, overrides)
 										return (
 											<div key={pt.id} className="d-flex align-items-center gap-2 mb-1">
 												<Form.Label
@@ -630,7 +630,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 														const raw = e.target.value
 														const n = Number(raw)
 														if (raw === '' || !Number.isFinite(n)) delete next[pt.id]
-														else next[pt.id] = Math.min(1, Math.max(0, n))
+														else next[pt.id] = { volume: Math.min(1, Math.max(0, n)), instanceId: pt.instanceId }
 														field.handleChange(next)
 													}}
 												/>

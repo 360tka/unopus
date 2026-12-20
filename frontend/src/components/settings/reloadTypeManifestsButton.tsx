@@ -14,15 +14,18 @@ export function ReloadTypeManifestsButton() {
 		if (loading) return
 		setLoading(true)
 		try {
-			assertSettingsAck(await ipcAPI.reloadTypeManifests({ removeOrphans }))
+			const warning = assertSettingsAck(await ipcAPI.reloadTypeManifests({ removeOrphans }))
 			setShowConfirm(false)
 			toasts.show({
 				headerContent: 'Type manifests reloaded',
-				bodyContent: removeOrphans
-					? 'Types from /assets/ were fully replaced by entity type and id; extras not in assets were removed.'
-					: 'Types from /assets/ were fully replaced by entity type and id; custom extras were kept.'
+				bodyContent:
+					(removeOrphans
+						? 'Types from /assets/ were fully replaced by entity type and id; extras not in assets were removed.'
+						: 'Types from /assets/ were fully replaced by entity type and id; custom extras were kept.') +
+					(warning ? ` ${warning}` : '')
 			})
-			window.location.reload()
+			if (warning) setTimeout(() => window.location.reload(), 4000)
+			else window.location.reload()
 		} catch (error) {
 			console.error('Error reloading type manifests:', error)
 			toasts.show({

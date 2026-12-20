@@ -9,6 +9,8 @@ export interface ImportTypeManifestPayload {
 export interface UpdateTypeManifestPayload {
 	originalId: string
 	typeManifest: TypeManifest
+	/** `revision` of the manifest the operator loaded (stale-tab guard). */
+	expectedRevision?: string
 }
 export interface RemoveTypeManifestPayload {
 	id: string
@@ -20,17 +22,37 @@ export interface RemoveTypeManifestsByEntityTypePayload {
 	entityType: TypeManifestEntity
 }
 
-/** Server acks carry `true` on success; failures (e.g. Forbidden) arrive as an error object. */
+/** Must match the backend's STALE_MANIFEST_CODE: the write named a manifest revision that is no longer current. */
+export const STALE_MANIFEST_CODE = 'STALE_MANIFEST'
+
+/** Failure acks arrive as an Error (e.g. Forbidden) or a plain `{ message, code? }` object. */
+function ackFailure(ack: unknown, fallback: string): Error {
+	const { message, code } = (ack && typeof ack === 'object' ? ack : {}) as {
+		message?: unknown
+		code?: unknown
+	}
+	return Object.assign(new Error(typeof message === 'string' && message ? message : fallback), {
+		...(typeof code === 'string' ? { code } : {})
+	})
+}
+
+/** True for an error (thrown value, incl. an unwrapped thunk rejection) caused by a stale revision. */
+export function isStaleManifestError(e: unknown): boolean {
+	return (
+		typeof e === 'object' && e !== null && (e as { code?: unknown }).code === STALE_MANIFEST_CODE
+	)
+}
+
+/** Server acks carry `true` on success; failures arrive as an error object. */
 function assertDeleteAck(ack: unknown): void {
 	if (ack !== true) {
-		const message = ack instanceof Error ? ack.message : undefined
-		throw new Error(message || 'Delete was rejected by the server (insufficient permissions?)')
+		throw ackFailure(ack, 'Delete was rejected by the server (insufficient permissions?)')
 	}
 }
 
 function assertManifestAck<T>(ack: T): T {
 	if (!ack || typeof ack !== 'object' || !('id' in ack) || !(ack as { id?: unknown }).id) {
-		throw new Error('Change was rejected by the server (insufficient permissions?)')
+		throw ackFailure(ack, 'Change was rejected by the server (insufficient permissions?)')
 	}
 	return ack
 }
@@ -60,7 +82,11 @@ export const updateTypeManifest = createAppAsyncThunk(
 	'typeManifest/updateTypeManifest',
 	async (payload: UpdateTypeManifestPayload) => {
 		const newDoc = assertManifestAck(
-			await ipcAPI.updateTypeManifest(payload.originalId, payload.typeManifest)
+			await ipcAPI.updateTypeManifest(
+				payload.originalId,
+				payload.typeManifest,
+				payload.expectedRevision
+			)
 		)
 		return {
 			newDoc,

@@ -6,11 +6,26 @@ import { FieldInfo } from '~/components/form'
 import { useToasts } from '~/components/toasts/useToasts'
 import { DeleteButtonWrapper } from '~/components/deleteButtonWrapper'
 import { useAppDispatch } from '~/store/app'
-import { updateTypeManifest, removeTypeManifest } from '~/store/typeManifest'
+import { updateTypeManifest, removeTypeManifest, isStaleManifestError } from '~/store/typeManifest'
 import type { TypeManifest, PayloadManifest } from '~backend/background/interfaces'
 import { ManifestFieldType } from '~backend/background/interfaces'
 import { maxLengthExcludesAllOptions } from '~/util/payloadMaxLength'
 import { errorMessage } from '~/lib/errorMessage'
+
+const STALE_MESSAGE =
+	'This type changed since you opened it — reload the page and review it before retrying.'
+
+/** Toast for a write refused because the loaded revision is no longer current (no automatic retry). */
+function staleToastBody() {
+	return (
+		<div>
+			<p className="mb-2">{STALE_MESSAGE}</p>
+			<Button size="sm" variant="primary" onClick={() => window.location.reload()}>
+				Reload
+			</Button>
+		</div>
+	)
+}
 
 // Generic type manifest form
 export function TypeManifestForm({
@@ -42,7 +57,8 @@ export function TypeManifestForm({
 				const updatedManifest = await dispatch(
 					updateTypeManifest({
 						originalId: manifest.id,
-						typeManifest: { ...values.value, payload: sanitizedPayload }
+						typeManifest: { ...values.value, payload: sanitizedPayload },
+						expectedRevision: values.value.revision ?? manifest.revision
 					})
 				).unwrap()
 				if (!updatedManifest?.newDoc?.id) {
@@ -51,9 +67,11 @@ export function TypeManifestForm({
 				form.reset(updatedManifest.newDoc)
 			} catch (e) {
 				console.error(e)
+				const stale = isStaleManifestError(e)
 				toasts.show({
 					headerContent: 'Saving type',
-					bodyContent: errorMessage(e, 'Unexpected error')
+					bodyContent: stale ? staleToastBody() : errorMessage(e, 'Unexpected error'),
+					...(stale ? { autohide: 0 } : {})
 				})
 			}
 		}
@@ -70,7 +88,7 @@ export function TypeManifestForm({
 			removeTypeManifest({
 				id: manifest.id,
 				entityType: manifest.entityType,
-				expectedRevision: manifest.revision
+				expectedRevision: form.state.values.revision ?? manifest.revision
 			})
 		).unwrap()
 
@@ -361,6 +379,7 @@ export function TypeManifestForm({
 								entityName={manifest.name || manifest.id}
 								disabled={false}
 								onDelete={deleteType}
+								errorContent={(e) => (isStaleManifestError(e) ? staleToastBody() : undefined)}
 							/>
 
 							<ButtonGroup>

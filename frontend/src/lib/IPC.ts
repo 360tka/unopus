@@ -62,11 +62,12 @@ export const ipcAPI: BackendApi = {
 	addNewTypeManifest: (manifest: TypeManifest) => {
 		return getSocket().emitWithAck('typeManifests', 'create', manifest)
 	},
-	updateTypeManifest: (id: string, manifest: TypeManifest) => {
+	updateTypeManifest: (id: string, manifest: TypeManifest, expectedRevision?: string) => {
 		return getSocket().emitWithAck('typeManifests', 'update', {
 			update: manifest,
 			id: id,
-			entityType: manifest.entityType
+			entityType: manifest.entityType,
+			expectedRevision
 		})
 	},
 	removeTypeManifest: (

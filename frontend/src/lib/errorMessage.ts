@@ -8,10 +8,16 @@ export function errorMessage(e: unknown, fallback: string): string {
 	return fallback
 }
 
-/** Reset/reload acks are `{ ok: true }` or `{ ok: false, error }` (an Error does not survive the socket). Throws unless explicit success. */
-export function assertSettingsAck(ack: unknown): void {
+/**
+ * Reset/reload acks are `{ ok: true, warning? }` or `{ ok: false, error }` (an Error does not survive
+ * the socket). Throws unless explicit success; returns the warning of a committed-but-unread change.
+ */
+export function assertSettingsAck(ack: unknown): string | undefined {
 	if (ack instanceof Error) throw ack
-	if (typeof ack === 'object' && ack !== null && (ack as { ok?: unknown }).ok === true) return
+	if (typeof ack === 'object' && ack !== null && (ack as { ok?: unknown }).ok === true) {
+		const warning = (ack as { warning?: unknown }).warning
+		return typeof warning === 'string' && warning ? warning : undefined
+	}
 	const error = (ack as { error?: unknown } | null | undefined)?.error
 	throw new Error(
 		typeof error === 'string' && error ? error : 'The server did not confirm the change'
