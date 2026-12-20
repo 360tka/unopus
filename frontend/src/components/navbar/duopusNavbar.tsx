@@ -171,13 +171,25 @@ function RundownTimingCenter({ rundown }: { rundown: Rundown }) {
 			.reduce((a, b) => a + b, 0)
 	}, [parts, pieces, durationOpts])
 
-	let diff: string | number = '—'
-	let diffNegative = false
+	/** Within this many seconds of the planned length the rundown counts as on time. */
+	const ON_TIME_TOLERANCE_S = 5
+	let diff = '—'
+	let diffLabel = 'Over / under'
+	let diffState: 'none' | 'ok' | 'over' | 'under' = 'none'
 	if (rundown.expectedStartTime && rundown.expectedEndTime) {
 		const expectedDuration = rundown.expectedEndTime - rundown.expectedStartTime
 		const delta = actualDuration - expectedDuration / 1000
 		diff = toTimeDiff(delta)
-		diffNegative = delta < 0
+		if (Math.abs(delta) <= ON_TIME_TOLERANCE_S) {
+			diffState = 'ok'
+			diffLabel = 'On time'
+		} else if (delta > 0) {
+			diffState = 'over'
+			diffLabel = 'Over by'
+		} else {
+			diffState = 'under'
+			diffLabel = 'Under by'
+		}
 	}
 
 	return (
@@ -196,30 +208,29 @@ function RundownTimingCenter({ rundown }: { rundown: Rundown }) {
 				<div className="timing-cell">
 					<span className="timing-cell__label">
 						<IconClock size={11} />
-						<span className="timing-cell__label-full">Expected duration</span>
+						<span className="timing-cell__label-full">Planned length</span>
 						<span className="timing-cell__label-short" aria-hidden="true">
-							Dur
+							Plan
 						</span>
 					</span>
 					<span className="timing-cell__value">{duration}</span>
 				</div>
-				<div className="timing-cell">
+				<div className="timing-cell timing-cell--hero">
 					<span className="timing-cell__label">
 						<IconClock size={11} />
-						<span className="timing-cell__label-full">Actual duration</span>
+						<span className="timing-cell__label-full">Rundown length</span>
 						<span className="timing-cell__label-short" aria-hidden="true">
-							Act
+							Length
 						</span>
 					</span>
 					<span className="timing-cell__value">{toTime(actualDuration)}</span>
 				</div>
-				<div className={`timing-cell${diffNegative ? ' timing-cell--alert' : ''}`}>
+				<div
+					className={`timing-cell timing-cell--hero timing-cell--diff timing-cell--diff-${diffState}`}
+				>
 					<span className="timing-cell__label">
 						<IconDiff size={11} />
-						<span className="timing-cell__label-full">DIF</span>
-						<span className="timing-cell__label-short" aria-hidden="true">
-							DIF
-						</span>
+						<span>{diffLabel}</span>
 					</span>
 					<span className="timing-cell__value">{diff}</span>
 				</div>
@@ -234,11 +245,13 @@ function RundownStatusChips({ rundown }: { rundown: Rundown }) {
 	const totalCount = readiness?.readiness?.summary.totalMediaPieces ?? 0
 	const mediaReady =
 		!readiness?.loading && !readiness?.error && totalCount > 0 && readyCount === totalCount
+	const mediaLabel = mediaReady ? 'On Air Ready' : totalCount === 0 ? 'No media' : 'Media pending'
 
 	return (
 		<div className="duopus-navbar__status">
 			<span
 				className={`status-pill ${mediaReady ? 'status-pill--ok' : 'status-pill--muted'}`}
+				aria-label={mediaLabel}
 				title={
 					readiness?.error
 						? readiness.error
@@ -248,7 +261,7 @@ function RundownStatusChips({ rundown }: { rundown: Rundown }) {
 				}
 			>
 				<IconOnAir size={12} className="status-pill__icon" />
-				{mediaReady ? 'On Air Ready' : totalCount === 0 ? 'No media' : 'Media pending'}
+				<span className="status-pill__text">{mediaLabel}</span>
 			</span>
 			<SyncControl rundown={rundown} compact />
 		</div>

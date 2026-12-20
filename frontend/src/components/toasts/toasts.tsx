@@ -28,7 +28,7 @@ const Toasts = forwardRef<ToastsHandle>((_props, ref) => {
 	}))
 
 	return (
-		<ToastContainer position="top-center" className="mt-2">
+		<ToastContainer position="bottom-center" containerPosition="fixed" className="mb-4">
 			{toasts.map((toast) => {
 				// const { onClose } = toast.toastProps ?? {}
 				// delete toast.toastProps?.onClose

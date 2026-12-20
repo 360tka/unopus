@@ -9,31 +9,53 @@
 	background: var(--re-card-bg);
 	border-color: var(--re-card-border);
 	color: var(--re-text);
-	border-radius: var(--re-radius-md);
+	border-radius: var(--re-radius-lg);
+	transition:
+		box-shadow 0.2s ease,
+		transform 0.2s ease;
+
+	&:hover {
+		box-shadow: 0 6px 20px rgb(36 37 42 / 10%);
+		transform: translateY(-2px);
+	}
+
+	.card-body {
+		padding: 24px;
+	}
+
+	.card-title {
+		font-size: 17px;
+		font-weight: 600;
+	}
 
 	.card-title,
 	.card-text {
 		color: var(--re-text);
 	}
 
+	.badge.bg-secondary {
+		background: var(--re-status-na-bg) !important;
+		color: var(--re-status-na-fg);
+	}
+
 	.badge,
 	.badge.rounded-pill,
 	.badge.bg-secondary {
-		--bs-badge-border-radius: var(--re-radius-sm);
-		border-radius: var(--re-radius-sm) !important;
-		font-weight: 700;
-		letter-spacing: 0.02em;
-		padding: 0.28em 0.5em;
+		--bs-badge-border-radius: var(--re-radius-pill);
+		border-radius: var(--re-radius-pill) !important;
+		font-size: 12px;
+		font-weight: 600;
+		padding: 4px 10px;
 	}
 
 	&__sync {
-		padding: 0.12rem 0.4rem;
-		border-radius: var(--re-radius-sm);
-		font-size: 0.72rem;
-		font-weight: 700;
+		padding: 4px 10px;
+		border-radius: var(--re-radius-pill);
+		font-size: 12px;
+		font-weight: 600;
 
 		&--synced {
-			background: color-mix(in srgb, var(--re-sync-ok) 25%, transparent);
+			background: var(--re-status-ready-bg);
 			color: var(--re-status-ready-fg);
 		}
 		&--unsynced {
@@ -41,11 +63,11 @@
 			color: var(--re-status-na-fg);
 		}
 		&--pending {
-			background: color-mix(in srgb, var(--re-sync-pending) 20%, transparent);
-			color: var(--re-text);
+			background: var(--re-status-warn-bg);
+			color: var(--re-status-warn-fg);
 		}
 		&--error {
-			background: color-mix(in srgb, var(--re-sync-error) 25%, transparent);
+			background: var(--re-status-notready-bg);
 			color: var(--re-status-notready-fg);
 		}
 	}
