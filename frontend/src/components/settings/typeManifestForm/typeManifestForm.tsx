@@ -66,7 +66,13 @@ export function TypeManifestForm({
 	}
 
 	const deleteType = () =>
-		dispatch(removeTypeManifest({ id: manifest.id, entityType: manifest.entityType })).unwrap()
+		dispatch(
+			removeTypeManifest({
+				id: manifest.id,
+				entityType: manifest.entityType,
+				expectedRevision: manifest.revision
+			})
+		).unwrap()
 
 	return (
 		<div>
@@ -247,10 +253,7 @@ export function TypeManifestForm({
 																	const nextType = e.target.value as ManifestFieldType
 																	field.handleChange(nextType)
 																	if (nextType !== ManifestFieldType.String) {
-																		form.setFieldValue(
-																			`payload[${index}].maxLength`,
-																			undefined
-																		)
+																		form.setFieldValue(`payload[${index}].maxLength`, undefined)
 																	}
 																}}
 															>

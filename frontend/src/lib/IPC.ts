@@ -69,8 +69,12 @@ export const ipcAPI: BackendApi = {
 			entityType: manifest.entityType
 		})
 	},
-	removeTypeManifest: (id: string, entityType: TypeManifest['entityType']) => {
-		return getSocket().emitWithAck('typeManifests', 'delete', { id, entityType })
+	removeTypeManifest: (
+		id: string,
+		entityType: TypeManifest['entityType'],
+		expectedRevision?: string
+	) => {
+		return getSocket().emitWithAck('typeManifests', 'delete', { id, entityType, expectedRevision })
 	},
 	removeTypeManifestsByEntityType: (entityType: TypeManifest['entityType']) => {
 		return getSocket().emitWithAck('typeManifests', 'deleteByEntityType', { entityType })

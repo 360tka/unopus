@@ -11,6 +11,7 @@ import {
 import { db } from '../db'
 import { dropPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { v4 as uuid } from 'uuid'
+import { createHash } from 'node:crypto'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
@@ -43,6 +44,7 @@ export function inTransaction(fn: () => void): void {
 export function insertTypeManifest(payload: MutationTypeManifestCreate): string {
 	const id = payload.id || uuid()
 	const document: Partial<MutationTypeManifestCreate> = { ...payload, id }
+	delete document.revision
 	const result = db
 		.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, json(?), ?);`)
 		.run(id, JSON.stringify(document), payload.entityType)
@@ -59,6 +61,7 @@ export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
 	entityType: TypeManifestEntity
 } {
 	const update = { ...payload.update }
+	delete update.revision
 	const currentEntityType = payload.entityType ?? update.entityType
 	if (!currentEntityType) throw new Error('Missing entityType for typeManifest update')
 	const nextId = update.id ?? payload.id
@@ -97,6 +100,16 @@ export function deleteTypeManifest(
 	payload: MutationTypeManifestDelete,
 	options?: { keepVolumeDefaults?: boolean }
 ): void {
+	if (payload.expectedRevision !== undefined) {
+		const row = db
+			.prepare(`SELECT document FROM typeManifests WHERE id = ? AND entityType = ?;`)
+			.get(payload.id, payload.entityType) as { document: string } | undefined
+		if (!row || manifestRevision(row.document) !== payload.expectedRevision) {
+			throw new Error(
+				`TypeManifest ${payload.id} (${payload.entityType}) changed since it was loaded; reload and retry`
+			)
+		}
+	}
 	db.prepare(`DELETE FROM typeManifests WHERE id = ? AND entityType = ?;`).run(
 		payload.id,
 		payload.entityType
@@ -106,11 +119,17 @@ export function deleteTypeManifest(
 	}
 }
 
+/** Stable identity of a stored manifest document (hash of the stored JSON text). */
+function manifestRevision(documentText: string): string {
+	return createHash('sha256').update(documentText).digest('hex').slice(0, 16)
+}
+
 function mapRow(document: DBTypeManifest): TypeManifest {
 	return {
 		...JSON.parse(document.document),
 		id: document.id,
-		entityType: document.entityType
+		entityType: document.entityType,
+		revision: manifestRevision(document.document)
 	}
 }
 

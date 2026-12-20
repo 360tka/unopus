@@ -9,7 +9,7 @@ import {
 	TypeManifestEntity
 } from '../interfaces'
 import { db } from '../db'
-import { defaultRundownManifest, loadTypeManifestsFromAssets } from '../manifest'
+import { defaultRundownManifest, loadTypeManifestsFromAssets, TYPE_MANIFESTS } from '../manifest'
 import {
 	insertTypeManifest,
 	updateTypeManifest,
@@ -412,14 +412,19 @@ export const mutations = {
 			return { error: e as Error }
 		}
 	},
-	async reset(): Promise<{ result?: ApplicationSettings; error?: Error }> {
+	async reset(): Promise<{
+		result?: ApplicationSettings
+		error?: Error
+		usedStartupSnapshot?: boolean
+	}> {
+		let usedStartupSnapshot: boolean
 		try {
-			resetTypeManifestsToDefaults()
+			usedStartupSnapshot = resetTypeManifestsToDefaults()
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
 		}
-		return await this.read()
+		return { ...(await this.read()), usedStartupSnapshot }
 	},
 	async reloadManifestsFromAssets(
 		options?: ReloadTypeManifestsOptions
@@ -439,8 +444,15 @@ export interface ReloadTypeManifestsOptions {
 	removeOrphans?: boolean
 }
 
-function ackOf({ error }: { error?: Error }): SettingsAck {
-	return error ? { ok: false, error: error.message || 'Unknown error' } : { ok: true }
+function ackOf({
+	error,
+	usedStartupSnapshot
+}: {
+	error?: Error
+	usedStartupSnapshot?: boolean
+}): SettingsAck {
+	if (error) return { ok: false, error: error.message || 'Unknown error' }
+	return usedStartupSnapshot ? { ok: true, usedStartupSnapshot: true } : { ok: true }
 }
 
 /**
@@ -577,8 +589,17 @@ function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): vo
  * Piece ids the reseed will not recreate, and reseed. Any failure rolls everything back. The assets
  * are read once, up front, and that snapshot drives both the keep-set and the reseed.
  */
-function resetTypeManifestsToDefaults(): void {
-	const assetManifests = loadTypeManifestsFromAssets()
+function resetTypeManifestsToDefaults(): boolean {
+	let assetManifests: TypeManifest[]
+	let usedStartupSnapshot = false
+	try {
+		assetManifests = loadTypeManifestsFromAssets()
+	} catch (e) {
+		// Live files unreadable/malformed: use the boot snapshot for BOTH keep-set and reseed.
+		console.warn('Reset: asset files unreadable, using the startup snapshot instead:', e)
+		assetManifests = TYPE_MANIFESTS
+		usedStartupSnapshot = true
+	}
 	const keepPieceIds = new Set(
 		assetManifests.filter((m) => m.entityType === TypeManifestEntity.Piece).map((m) => m.id)
 	)
@@ -587,6 +608,7 @@ function resetTypeManifestsToDefaults(): void {
 		retainPieceVolumeDefaults(keepPieceIds)
 		seedDefaultTypeManifests(assetManifests)
 	})
+	return usedStartupSnapshot
 }
 
 /**

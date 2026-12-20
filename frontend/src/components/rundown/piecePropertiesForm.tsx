@@ -349,7 +349,7 @@ function PayloadField({
 										type="number"
 										min={0}
 										max={1}
-										step={0.05}
+										step="any"
 										style={{ maxWidth: '6rem' }}
 										value={
 											shownVolume === undefined || shownVolume === null || shownVolume === ''

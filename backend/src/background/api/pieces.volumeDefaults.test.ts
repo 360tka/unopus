@@ -458,6 +458,28 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 		}
 	})
 
+	it('falls back to the startup snapshot when the live asset files are malformed', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'assets-bad-'))
+		const prev = process.env.SOFIE_MEGAREPO_ASSETS
+		const mute = mock.method(console, 'warn', () => undefined)
+		try {
+			writeFileSync(join(dir, 'sofie-rundown-editor-piece-types.json'), '{not json')
+			writeFileSync(join(dir, 'sofie-rundown-editor-part-types.json'), '[]')
+			writeFileSync(join(dir, 'sofie-rundown-editor-segment-types.json'), '[]')
+			process.env.SOFIE_MEGAREPO_ASSETS = dir
+			const res = await settingsMutations.reset()
+			assert.equal(res.error, undefined)
+			assert.equal(res.usedStartupSnapshot, true)
+			assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+			assert.ok(db.prepare(`SELECT 1 FROM typeManifests WHERE id = ?`).get(bundledId))
+		} finally {
+			mute.mock.restore()
+			if (prev === undefined) delete process.env.SOFIE_MEGAREPO_ASSETS
+			else process.env.SOFIE_MEGAREPO_ASSETS = prev
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it('a failure while pruning rolls the deletion back (nothing pruned, nothing deleted)', async () => {
 		db.prepare(`UPDATE settings SET document = '{not json' WHERE id = 'settings'`).run()
 		const mute = mock.method(console, 'error', () => undefined)
@@ -494,9 +516,9 @@ describe('reload with orphan removal is atomic', () => {
 	})
 	const nameOf = (id: string) =>
 		(
-			db.prepare(`SELECT json_extract(document, '$.name') AS n FROM typeManifests WHERE id = ?`).get(
-				id
-			) as { n: string } | undefined
+			db
+				.prepare(`SELECT json_extract(document, '$.name') AS n FROM typeManifests WHERE id = ?`)
+				.get(id) as { n: string } | undefined
 		)?.n
 
 	it('rolls back the preceding replacements when pruning an orphan Piece fails', async () => {
@@ -596,6 +618,54 @@ describe('settings socket re-checks the role at write time', () => {
 			db.prepare(`DELETE FROM users WHERE id = ?`).run(user.id)
 			cleanup()
 		}
+	})
+})
+
+describe('manifest delete is guarded by the reviewed revision', () => {
+	beforeEach(async () => {
+		cleanup()
+		await typeManifestMutations.create(manifest)
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
+	})
+	afterEach(cleanup)
+	const revisionOf = async () =>
+		(
+			(await typeManifestMutations.readOne(PIECE_TYPE, TypeManifestEntity.Piece))
+				.result as TypeManifest
+		).revision
+	const present = () => db.prepare(`SELECT 1 FROM typeManifests WHERE id = ?`).get(PIECE_TYPE)
+
+	it('refuses a mismatched revision and leaves manifest and override intact', async () => {
+		const mute = mock.method(console, 'error', () => undefined)
+		const { error } = await typeManifestMutations.delete({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			expectedRevision: 'stale'
+		})
+		mute.mock.restore()
+		assert.match(String(error?.message), /changed since/)
+		assert.ok(present())
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {
+			[PIECE_TYPE]: 0.2
+		})
+	})
+
+	it('deletes on a matching revision, and a rewrite changes the revision', async () => {
+		const before = await revisionOf()
+		assert.ok(before)
+		await typeManifestMutations.update({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			update: { ...manifest, name: 'renamed' }
+		})
+		assert.notEqual(await revisionOf(), before)
+		const { error } = await typeManifestMutations.delete({
+			id: PIECE_TYPE,
+			entityType: TypeManifestEntity.Piece,
+			expectedRevision: await revisionOf()
+		})
+		assert.equal(error, undefined)
+		assert.equal(present(), undefined)
 	})
 })
 

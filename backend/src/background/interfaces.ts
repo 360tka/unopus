@@ -199,6 +199,8 @@ export interface DefaultPartTemplate {
 
 export interface TypeManifest {
 	id: string
+	/** Server-computed identity of the stored document (read-only; stripped on write). */
+	revision?: string
 	entityType: TypeManifestEntity
 	name: string
 	shortName: string
@@ -622,7 +624,10 @@ export type MutationTypeManifestUpdate = Pick<TypeManifest, 'id' | 'entityType'>
 		Partial<TypeManifest>
 }
 
-export type MutationTypeManifestDelete = Pick<TypeManifest, 'id' | 'entityType'>
+export type MutationTypeManifestDelete = Pick<TypeManifest, 'id' | 'entityType'> & {
+	/** `revision` of the manifest the operator reviewed; a mismatch refuses the delete. */
+	expectedRevision?: string
+}
 
 export type MutationRundownCreate = SetOptional<Rundown, 'id'>
 

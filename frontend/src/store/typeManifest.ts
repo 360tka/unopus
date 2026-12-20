@@ -13,6 +13,8 @@ export interface UpdateTypeManifestPayload {
 export interface RemoveTypeManifestPayload {
 	id: string
 	entityType: TypeManifestEntity
+	/** `revision` of the manifest the operator reviewed (stale-tab guard). */
+	expectedRevision?: string
 }
 export interface RemoveTypeManifestsByEntityTypePayload {
 	entityType: TypeManifestEntity
@@ -69,7 +71,9 @@ export const updateTypeManifest = createAppAsyncThunk(
 export const removeTypeManifest = createAppAsyncThunk(
 	'typeManifest/removeTypeManifest',
 	async (payload: RemoveTypeManifestPayload) => {
-		assertDeleteAck(await ipcAPI.removeTypeManifest(payload.id, payload.entityType))
+		assertDeleteAck(
+			await ipcAPI.removeTypeManifest(payload.id, payload.entityType, payload.expectedRevision)
+		)
 		return payload
 	}
 )
