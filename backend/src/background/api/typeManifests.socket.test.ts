@@ -49,8 +49,9 @@ describe('typeManifests socket role guard', () => {
 			{ id: 'x', entityType: 'piece', expectedRevision: '' }
 		]) {
 			const res = await call('editor', IpcOperationType.Delete, payload)
-			assert.ok(res instanceof Error)
-			assert.match(res.message, /expectedRevision is required/)
+			// Acks travel as JSON: the message must survive serialization.
+			const wire = JSON.parse(JSON.stringify(res)) as { message?: string }
+			assert.match(String(wire.message), /expectedRevision is required/)
 		}
 	})
 
@@ -60,8 +61,8 @@ describe('typeManifests socket role guard', () => {
 			entityType: 'piece',
 			update: {}
 		})
-		assert.ok(res instanceof Error)
-		assert.match(res.message, /expectedRevision is required/)
+		const wire = JSON.parse(JSON.stringify(res)) as { message?: string }
+		assert.match(String(wire.message), /expectedRevision is required/)
 	})
 
 	it('reports a stale revision as a wire-visible STALE_MANIFEST error', async () => {

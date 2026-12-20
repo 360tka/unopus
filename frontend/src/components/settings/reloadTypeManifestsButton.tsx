@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { ipcAPI } from '~/lib/IPC'
 import { assertSettingsAck, errorMessage } from '~/lib/errorMessage'
 import { useToasts } from '../toasts/useToasts'
+import { reloadToastBody } from '../toasts/reloadToastBody'
 
 export function ReloadTypeManifestsButton() {
 	const [showConfirm, setShowConfirm] = useState(false)
@@ -16,16 +17,21 @@ export function ReloadTypeManifestsButton() {
 		try {
 			const warning = assertSettingsAck(await ipcAPI.reloadTypeManifests({ removeOrphans }))
 			setShowConfirm(false)
+			if (!warning) {
+				window.location.reload()
+				return
+			}
+			// Committed, but a follow-up read failed: explain and let the user reload when ready.
 			toasts.show({
 				headerContent: 'Type manifests reloaded',
-				bodyContent:
+				bodyContent: reloadToastBody(
 					(removeOrphans
 						? 'Types from /assets/ were fully replaced by entity type and id; extras not in assets were removed.'
 						: 'Types from /assets/ were fully replaced by entity type and id; custom extras were kept.') +
-					(warning ? ` ${warning}` : '')
+						` ${warning}`
+				),
+				autohide: 0
 			})
-			if (warning) setTimeout(() => window.location.reload(), 4000)
-			else window.location.reload()
 		} catch (error) {
 			console.error('Error reloading type manifests:', error)
 			toasts.show({

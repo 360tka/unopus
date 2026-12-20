@@ -644,17 +644,16 @@ export async function initializeDefaults() {
 		await mutations.create(DEFAULT_SETTINGS)
 	}
 
-	// Idempotent upgrade: instance ids for pre-instance rows, then bind legacy bare-number overrides
-	// to the instance of their (current) Piece type; overrides with no Piece type are dropped.
+	const { result: existingManifests } = await typeManifestMutations.read({})
+	if (!Array.isArray(existingManifests) || existingManifests.length === 0) {
+		inTransaction(() => seedDefaultTypeManifests(loadTypeManifestsFromAssets()))
+	}
+
+	// Idempotent upgrade, after seeding so an empty table can't drop bundled-id overrides:
+	// instance ids for pre-instance rows, then bind legacy bare-number overrides to the
+	// instance of their (current) Piece type; overrides with no Piece type are dropped.
 	inTransaction(() => {
 		assignMissingInstanceIds()
 		bindPieceVolumeDefaults({ onlyUnbound: true })
 	})
-
-	const { result: existingManifests } = await typeManifestMutations.read({})
-	if (Array.isArray(existingManifests) && existingManifests.length > 0) {
-		return
-	}
-
-	inTransaction(() => seedDefaultTypeManifests(loadTypeManifestsFromAssets()))
 }

@@ -11,21 +11,13 @@ import type { TypeManifest, PayloadManifest } from '~backend/background/interfac
 import { ManifestFieldType } from '~backend/background/interfaces'
 import { maxLengthExcludesAllOptions } from '~/util/payloadMaxLength'
 import { errorMessage } from '~/lib/errorMessage'
+import { reloadToastBody } from '~/components/toasts/reloadToastBody'
 
 const STALE_MESSAGE =
 	'This type changed since you opened it — reload the page and review it before retrying.'
 
 /** Toast for a write refused because the loaded revision is no longer current (no automatic retry). */
-function staleToastBody() {
-	return (
-		<div>
-			<p className="mb-2">{STALE_MESSAGE}</p>
-			<Button size="sm" variant="primary" onClick={() => window.location.reload()}>
-				Reload
-			</Button>
-		</div>
-	)
-}
+const staleToastBody = () => reloadToastBody(STALE_MESSAGE)
 
 // Generic type manifest form
 export function TypeManifestForm({

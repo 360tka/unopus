@@ -50,7 +50,8 @@ export function overrideVolumeFor(
 	manifest: Pick<TypeManifest, 'id' | 'instanceId'>,
 	overrides: Record<string, PieceVolumeOverride> | undefined
 ): number | undefined {
-	const override = overrides?.[manifest.id]
+	const override = overrides?.[manifest.id] as PieceVolumeOverride | number | undefined
+	if (typeof override === 'number') return override // legacy bare number: unbound
 	if (!override || typeof override.volume !== 'number') return undefined
 	if (override.instanceId !== undefined && override.instanceId !== manifest.instanceId)
 		return undefined

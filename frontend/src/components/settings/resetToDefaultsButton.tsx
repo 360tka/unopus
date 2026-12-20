@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { ipcAPI } from '~/lib/IPC'
 import { assertSettingsAck, errorMessage } from '~/lib/errorMessage'
 import { useToasts } from '../toasts/useToasts'
+import { reloadToastBody } from '../toasts/reloadToastBody'
 
 export function ResetToDefaults() {
 	const [showDelete, setShowDelete] = useState(false)
@@ -24,9 +25,12 @@ export function ResetToDefaults() {
 					window.location.reload()
 					return
 				}
-				// Committed, but a follow-up read failed: show why, then reload to resync.
-				toasts.show({ headerContent: 'Reset done', bodyContent: warning })
-				setTimeout(() => window.location.reload(), 4000)
+				// Committed, but a follow-up read failed: explain and let the user reload when ready.
+				toasts.show({
+					headerContent: 'Reset done',
+					bodyContent: reloadToastBody(warning),
+					autohide: 0
+				})
 			})
 			.catch((e) => {
 				console.error('Error resetting settings:', e)
