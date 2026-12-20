@@ -9,6 +9,7 @@ import type {
 import { createSlice } from '@reduxjs/toolkit'
 import { createAppAsyncThunk } from './app'
 import { ipcAPI } from '~/lib/IPC'
+import { assertCreated } from '~/lib/errorMessage'
 import { removeRundown } from './rundowns'
 
 export interface LoadPiecesPayload {
@@ -34,7 +35,7 @@ export interface RemovePiecePayload {
 export const addNewPiece = createAppAsyncThunk(
 	'pieces/addNewPiece',
 	async (payload: NewPiecePayload) => {
-		return ipcAPI.addNewPiece({
+		const piece = await ipcAPI.addNewPiece({
 			name: payload.name,
 			playlistId: payload.playlistId,
 			rundownId: payload.rundownId,
@@ -43,6 +44,7 @@ export const addNewPiece = createAppAsyncThunk(
 			pieceType: payload.pieceType,
 			payload: payload.payload ?? {}
 		})
+		return assertCreated(piece, 'Adding piece failed')
 	}
 )
 export const copyPiece = createAppAsyncThunk(

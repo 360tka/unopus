@@ -91,3 +91,18 @@ describe('settings daily template validation', () => {
 		assert.match(updated.error?.message ?? '', /does not exist/)
 	})
 })
+
+describe('settings showPartScriptExcerpt (site default is boolean only)', () => {
+	beforeEach(cleanup)
+	afterEach(cleanup)
+
+	it("coerces a 'full' string to the boolean excerpt default; full text is per-account only", async () => {
+		await settingsMutations.create({ coreUrl: '127.0.0.1' })
+		const updated = await settingsMutations.update({
+			showPartScriptExcerpt: 'full' as unknown as boolean
+		})
+		assert.equal(updated.result?.showPartScriptExcerpt, true)
+		const off = await settingsMutations.update({ showPartScriptExcerpt: false })
+		assert.equal(off.result?.showPartScriptExcerpt, false)
+	})
+})

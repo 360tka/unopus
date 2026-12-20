@@ -4,6 +4,7 @@ import { IconPlus, PartTypeIcon } from '~/components/icons/broadcastIcons'
 import { useToasts } from '~/components/toasts/useToasts'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { addNewPart } from '~/store/parts'
+import { errorMessage } from '~/lib/errorMessage'
 import { findTypeManifest, toolbarManifests } from '~/util/typeManifest'
 import type { Segment } from '~backend/background/interfaces'
 import { TypeManifestEntity } from '~backend/background/interfaces'
@@ -60,10 +61,10 @@ export function PartTypeButtons(props: PartTypeButtonsProps) {
 					to: `/rundown/${segment.rundownId}/segment/${segment.id}/part/${part.id}`
 				})
 			)
-			.catch(() =>
+			.catch((e) =>
 				toasts.show({
 					headerContent: 'Adding part',
-					bodyContent: 'Encountered an unexpected error'
+					bodyContent: errorMessage(e, 'Encountered an unexpected error')
 				})
 			)
 	}

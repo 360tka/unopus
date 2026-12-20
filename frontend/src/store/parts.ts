@@ -36,9 +36,9 @@ export interface RemovePartPayload {
 
 export const addNewPart = createAppAsyncThunk(
 	'parts/addNewPart',
-	async (payload: NewPartPayload, { dispatch }) => {
+	async (payload: NewPartPayload, { dispatch, getState }) => {
 		const rank: number = payload.rank ?? 0
-		const part = await ipcAPI.addNewPart({
+		const part = (await ipcAPI.addNewPart({
 			name: payload.name ?? `Part ${rank + 1}`,
 			playlistId: payload.playlistId,
 			rundownId: payload.rundownId,
@@ -48,13 +48,22 @@ export const addNewPart = createAppAsyncThunk(
 			payload: payload.payload ?? {},
 			partType: payload.partType ?? '',
 			fromPreset: payload.fromPreset
-		})
+		})) as Part | { error?: string } | undefined
 
 		if (payload.fromPreset) {
 			await dispatch(loadPieces({ rundownId: payload.rundownId }))
 		}
 
-		return part
+		// Same contract as copy and move: never insert a refused create into the store as a part.
+		if (!part || typeof (part as Part).id !== 'string') {
+			// An incomplete part whose cleanup failed must show up so it can be deleted.
+			if (getState().parts.rundownId === payload.rundownId) {
+				await dispatch(loadParts({ rundownId: payload.rundownId }))
+			}
+			throw new Error((part as { error?: string } | undefined)?.error || 'Adding part failed')
+		}
+
+		return part as Part
 	}
 )
 export const copyPart = createAppAsyncThunk(

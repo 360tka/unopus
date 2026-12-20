@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it, mock } from 'node:test'
+import type { Server, Socket } from 'socket.io'
 import { db } from '../db.js'
 import { TYPE_MANIFESTS } from '../manifest.js'
 import { TypeManifestEntity, type Part, type Piece } from '../interfaces.js'
-import { mutations as segmentMutations } from './segments.js'
+import { mutations as segmentMutations, registerSegmentsHandlers } from './segments.js'
+import { registerPiecesHandlers } from './pieces.js'
 import { mutations as typeManifestMutations } from './typeManifests.js'
 
 function seedRundown(id: string): void {
@@ -87,6 +89,7 @@ describe('segment preset materialization', () => {
 			)
 			assert.ok(pieceTypes(headlines[0]).includes('bg-music'))
 			assert.ok(!pieceTypes(headlines[1]).includes('bg-music'))
+			for (const part of headlines) assert.ok(pieceTypes(part).includes('pod-headline'))
 
 			const intro = expectParts('opening')
 			assert.deepEqual(
@@ -230,6 +233,45 @@ describe('segment preset materialization', () => {
 					.get(rundownId) as { count: number }
 				assert.equal(row.count, 0, `${table} rows were left behind`)
 			}
+
+			// The socket acks carry the reason, for a segment also when its cleanup fails.
+			const create = (register: typeof registerSegmentsHandlers, payload: unknown) => {
+				let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+				const socket = {
+					data: { user: { role: 'editor' } },
+					on: (_e: string, h: typeof handler) => {
+						handler = h
+					}
+				} as unknown as Socket
+				register(socket, {} as Server)
+				return new Promise<{ error?: string }>(
+					(resolve) => void handler('create', payload, (r) => resolve(r as { error?: string }))
+				)
+			}
+			const realPrepare = db.prepare.bind(db)
+			const mute = mock.method(console, 'error', () => undefined)
+			const prepare = mock.method(db, 'prepare', (sql: string) => {
+				if (sql.startsWith('DELETE FROM pieces WHERE segmentId')) throw new Error('db locked')
+				return realPrepare(sql)
+			})
+			const segmentAck = await create(registerSegmentsHandlers, {
+				playlistId: null,
+				rundownId,
+				segmentType: segmentTypeId,
+				name: 'Broken test segment',
+				float: false,
+				materializePreset: true,
+				payload: {}
+			})
+			prepare.mock.restore()
+			mute.mock.restore()
+			assert.match(segmentAck.error ?? '', /Invalid part type.*could not be removed.*db locked/)
+
+			const pieceAck = await create(registerPiecesHandlers, {
+				rundownId,
+				pieceType: `missing-piece-${suffix}`
+			})
+			assert.match(pieceAck.error ?? '', /Invalid piece type/)
 		} finally {
 			db.prepare(`DELETE FROM pieces WHERE rundownId = ?`).run(rundownId)
 			db.prepare(`DELETE FROM parts WHERE rundownId = ?`).run(rundownId)

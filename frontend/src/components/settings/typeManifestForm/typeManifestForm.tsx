@@ -6,10 +6,18 @@ import { FieldInfo } from '~/components/form'
 import { useToasts } from '~/components/toasts/useToasts'
 import { DeleteButtonWrapper } from '~/components/deleteButtonWrapper'
 import { useAppDispatch } from '~/store/app'
-import { updateTypeManifest, removeTypeManifest } from '~/store/typeManifest'
+import { updateTypeManifest, removeTypeManifest, isStaleManifestError } from '~/store/typeManifest'
 import type { TypeManifest, PayloadManifest } from '~backend/background/interfaces'
 import { ManifestFieldType } from '~backend/background/interfaces'
 import { maxLengthExcludesAllOptions } from '~/util/payloadMaxLength'
+import { errorMessage } from '~/lib/errorMessage'
+import { reloadToastBody } from '~/components/toasts/reloadToastBody'
+
+const STALE_MESSAGE =
+	'This type changed since you opened it — reload the page and review it before retrying.'
+
+/** Toast for a write refused because the loaded revision is no longer current (no automatic retry). */
+const staleToastBody = () => reloadToastBody(STALE_MESSAGE)
 
 // Generic type manifest form
 export function TypeManifestForm({
@@ -41,7 +49,8 @@ export function TypeManifestForm({
 				const updatedManifest = await dispatch(
 					updateTypeManifest({
 						originalId: manifest.id,
-						typeManifest: { ...values.value, payload: sanitizedPayload }
+						typeManifest: { ...values.value, payload: sanitizedPayload },
+						expectedRevision: values.value.revision ?? manifest.revision
 					})
 				).unwrap()
 				if (!updatedManifest?.newDoc?.id) {
@@ -50,7 +59,12 @@ export function TypeManifestForm({
 				form.reset(updatedManifest.newDoc)
 			} catch (e) {
 				console.error(e)
-				toasts.show({ headerContent: 'Saving type', bodyContent: 'Unexpected error' })
+				const stale = isStaleManifestError(e)
+				toasts.show({
+					headerContent: 'Saving type',
+					bodyContent: stale ? staleToastBody() : errorMessage(e, 'Unexpected error'),
+					...(stale ? { autohide: 0 } : {})
+				})
 			}
 		}
 	})
@@ -62,7 +76,13 @@ export function TypeManifestForm({
 	}
 
 	const deleteType = () =>
-		dispatch(removeTypeManifest({ id: manifest.id, entityType: manifest.entityType })).unwrap()
+		dispatch(
+			removeTypeManifest({
+				id: manifest.id,
+				entityType: manifest.entityType,
+				expectedRevision: form.state.values.revision ?? manifest.revision
+			})
+		).unwrap()
 
 	return (
 		<div>
@@ -243,10 +263,7 @@ export function TypeManifestForm({
 																	const nextType = e.target.value as ManifestFieldType
 																	field.handleChange(nextType)
 																	if (nextType !== ManifestFieldType.String) {
-																		form.setFieldValue(
-																			`payload[${index}].maxLength`,
-																			undefined
-																		)
+																		form.setFieldValue(`payload[${index}].maxLength`, undefined)
 																	}
 																}}
 															>
@@ -354,6 +371,7 @@ export function TypeManifestForm({
 								entityName={manifest.name || manifest.id}
 								disabled={false}
 								onDelete={deleteType}
+								errorContent={(e) => (isStaleManifestError(e) ? staleToastBody() : undefined)}
 							/>
 
 							<ButtonGroup>

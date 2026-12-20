@@ -9,6 +9,7 @@ import type {
 import { createSlice } from '@reduxjs/toolkit'
 import { createAppAsyncThunk } from './app'
 import { ipcAPI } from '~/lib/IPC'
+import { assertCreated } from '~/lib/errorMessage'
 import { removeRundown } from './rundowns'
 import { loadPieces } from './pieces'
 import { loadParts } from './parts'
@@ -34,7 +35,7 @@ export interface RemoveSegmentPayload {
 
 export const addNewSegment = createAppAsyncThunk(
 	'segments/addNewSegment',
-	async (payload: NewSegmentPayload, { dispatch }) => {
+	async (payload: NewSegmentPayload, { dispatch, getState }) => {
 		const segment = await ipcAPI.addNewSegment({
 			name: payload.name ?? `Segment ${payload.rank + 1}`,
 			playlistId: payload.playlistId,
@@ -52,7 +53,15 @@ export const addNewSegment = createAppAsyncThunk(
 			await dispatch(loadPieces({ rundownId: payload.rundownId }))
 		}
 
-		return segment
+		try {
+			return assertCreated(segment, 'Adding segment failed')
+		} catch (e) {
+			// An incomplete segment whose cleanup failed must show up so it can be deleted.
+			if (getState().segments.rundownId === payload.rundownId) {
+				await dispatch(loadSegments({ rundownId: payload.rundownId }))
+			}
+			throw e
+		}
 	}
 )
 export const copySegment = createAppAsyncThunk(

@@ -2,10 +2,11 @@ import { useForm } from '@tanstack/react-form'
 import { useState } from 'react'
 import { Alert, Button, ButtonGroup, Form } from 'react-bootstrap'
 import type { ApplicationSettings } from '~backend/background/interfaces'
-import { CoreConnectionStatus } from '~backend/background/interfaces'
+import { CoreConnectionStatus, TypeManifestEntity } from '~backend/background/interfaces'
+import { effectiveVolumeDefault, hasVolumeField, overrideVolumeFor } from '~backend/background/pieceVolumeDefaults'
 import { FieldInfo } from '../form'
 import { useAppDispatch, useAppSelector } from '~/store/app'
-import { updateSettings } from '~/store/settings'
+import { loadSettings, updateSettings } from '~/store/settings'
 import { ipcAPI } from '~/lib/IPC'
 import { useToasts } from '../toasts/useToasts'
 import { friendlyLabel } from '~/util/fieldLabels'
@@ -35,16 +36,37 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 	const connectionStatus = useAppSelector((s) => s.coreConnectionStatus)
 	const rundowns = useAppSelector((s) => s.rundowns)
 	const templateRundowns = rundowns.filter((rundown) => rundown.isTemplate)
+	const pieceManifests = useAppSelector((s) => s.typeManifests.manifests)
+	const volumePieceTypes = (pieceManifests ?? []).filter(
+		(m) => m.entityType === TypeManifestEntity.Piece && hasVolumeField(m)
+	)
 	const [testMessage, setTestMessage] = useState<string | null>(null)
 	const [testVariant, setTestVariant] = useState<'success' | 'danger'>('success')
 	const [testing, setTesting] = useState(false)
+
+	/** Test Connection never carries volume policy; only Save sends it (when dirty). */
+	/**
+	 * Only send `pieceVolumeDefaults` when the operator edited it; the backend treats an absent
+	 * field as "leave unchanged", so a stale form can't revert another operator's overrides.
+	 * (Detecting concurrent edits to the same group is out of scope.)
+	 */
+	const withoutVolumeDefaults = (values: ApplicationSettings): ApplicationSettings => {
+		const rest = { ...values }
+		delete rest.pieceVolumeDefaults
+		return rest
+	}
+
+	const withVolumeDefaultsIfEdited = (values: ApplicationSettings): ApplicationSettings => {
+		if (form.getFieldMeta('pieceVolumeDefaults')?.isDirty) return values
+		return withoutVolumeDefaults(values)
+	}
 
 	const form = useForm({
 		defaultValues: settings,
 		onSubmit: async (values) => {
 			try {
 				const nextSettings: ApplicationSettings = {
-					...values.value,
+					...withVolumeDefaultsIfEdited(values.value),
 					ingestMediaRoot: values.value.ingestMediaRoot?.trim() || '',
 					previewBaseUrl: normalizeOptionalUrl(values.value.previewBaseUrl),
 					gfxEditorBaseUrl: normalizeOptionalUrl(values.value.gfxEditorBaseUrl),
@@ -69,6 +91,16 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 					headerContent: 'Saving settings',
 					bodyContent: e instanceof Error ? e.message : 'Encountered an unexpected error'
 				})
+				// The write may have committed before the failure (lost ack, failed reconcile):
+				// show the server's actual state rather than the unsaved form.
+				try {
+					const actual = await dispatch(loadSettings()).unwrap()
+					if (actual && typeof actual === 'object' && Object.keys(actual).length > 0) {
+						form.reset(actual)
+					}
+				} catch (reloadError) {
+					console.error(reloadError)
+				}
 			}
 		}
 	})
@@ -77,7 +109,7 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 		setTesting(true)
 		setTestMessage(null)
 		try {
-			await dispatch(updateSettings({ settings: form.state.values })).unwrap()
+			await dispatch(updateSettings({ settings: withoutVolumeDefaults(form.state.values) })).unwrap()
 			const info = await ipcAPI.getCoreConnectionInfo()
 			if (info.status === CoreConnectionStatus.CONNECTED) {
 				setTestVariant('success')
@@ -551,6 +583,78 @@ export function CoreConnectionSettingsForm({ settings }: { settings: Application
 							<FieldInfo field={field} />
 						</>
 					)}
+				/>
+
+				<form.Field
+					name="pieceVolumeDefaults"
+					children={(field) => {
+						const overrides = field.state.value ?? {}
+						return (
+							<>
+								<Form.Group className="mb-3">
+									<Form.Label>{friendlyLabel('pieceVolumeDefaults')}</Form.Label>
+									<Form.Text className="d-block text-muted mb-2">
+										Volume (0–1) written into NEW clips of each type. Leave empty to use the
+										type&apos;s built-in default (shown as the placeholder). Existing pieces are
+										not changed.
+									</Form.Text>
+									{volumePieceTypes.length === 0 && (
+										<Form.Text className="text-muted">
+											No piece types with a volume field.
+										</Form.Text>
+									)}
+									{volumePieceTypes.map((pt) => {
+										const manifestDefault = effectiveVolumeDefault(pt, undefined)
+										const override = overrideVolumeFor(pt, overrides)
+										return (
+											<div key={pt.id} className="d-flex align-items-center gap-2 mb-1">
+												<Form.Label
+													htmlFor={`pieceVolumeDefaults-${pt.id}`}
+													className="mb-0"
+													style={{ minWidth: '12rem' }}
+												>
+													{pt.name || pt.id}
+												</Form.Label>
+												<Form.Control
+													id={`pieceVolumeDefaults-${pt.id}`}
+													type="number"
+													min={0}
+													max={1}
+													step="any"
+													style={{ maxWidth: '7rem' }}
+													value={override ?? ''}
+													placeholder={String(manifestDefault)}
+													onBlur={field.handleBlur}
+													onChange={(e) => {
+														const next = { ...overrides }
+														const raw = e.target.value
+														const n = Number(raw)
+														if (raw === '' || !Number.isFinite(n)) delete next[pt.id]
+														else next[pt.id] = { volume: Math.min(1, Math.max(0, n)), instanceId: pt.instanceId }
+														field.handleChange(next)
+													}}
+												/>
+												<Button
+													type="button"
+													size="sm"
+													variant="outline-secondary"
+													disabled={override === undefined}
+													onClick={() => {
+														const next = { ...overrides }
+														delete next[pt.id]
+														field.handleChange(next)
+													}}
+												>
+													Reset to {manifestDefault}
+												</Button>
+											</div>
+										)
+									})}
+								</Form.Group>
+								<FieldInfo field={field} />
+							</>
+						)
+					}}
 				/>
 
 				<form.Field

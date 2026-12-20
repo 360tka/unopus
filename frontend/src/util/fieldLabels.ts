@@ -33,6 +33,7 @@ const LABELS: Record<string, string> = {
 	iluDurationMode: 'AUTO take after duration (site default)',
 	durationMode: 'AUTO take after duration',
 	showPartScriptExcerpt: 'Show script excerpt in story row (site default)',
+	pieceVolumeDefaults: 'Default clip volume (new pieces)',
 	showPartScriptExcerptProfile: 'Script text in story row',
 	scriptRowTextScale: 'Story row text size',
 	skipStatusUnlessEditorChecked: 'Show Skipped status unless editor-checked',

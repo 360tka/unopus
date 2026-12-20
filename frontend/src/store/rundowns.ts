@@ -6,6 +6,7 @@ import type {
 import { createSlice } from '@reduxjs/toolkit'
 import { createAppAsyncThunk } from './app'
 import { ipcAPI } from '~/lib/IPC'
+import { assertCreated, errorMessage } from '~/lib/errorMessage'
 import { loadPieces } from './pieces'
 import { loadParts } from './parts'
 import { loadSegments } from './segments'
@@ -89,18 +90,33 @@ export const removeRundown = createAppAsyncThunk(
 export const importRundown = createAppAsyncThunk(
 	'rundowns/importRundown',
 	async (rundown: SerializedRundown) => {
-		const createdRundown = await ipcAPI.addNewRundown({
-			...rundown.rundown,
-			sync: false,
-			isTemplate: rundown.isTemplate ?? false
-		})
+		const createdRundown = assertCreated(
+			await ipcAPI.addNewRundown({
+				...rundown.rundown,
+				sync: false,
+				isTemplate: rundown.isTemplate ?? false
+			}),
+			'Adding rundown failed'
+		)
+
+		// The rest of the rundown is still imported when an item is refused; the caller reports these.
+		const failures: string[] = []
+		const check = (ack: { id: string }, label: string) => {
+			try {
+				assertCreated(ack, 'refused by the server')
+			} catch (e) {
+				failures.push(`${label}: ${errorMessage(e, 'failed')}`)
+			}
+		}
 
 		// Note: we don't need to update the stores, that will happen when opening the rundown
 
 		// We need to override the ranks, because for the reordering function to work correctly ranks should be the index of the segment/part
 		const orderedSegments = [...rundown.segments].sort((a, b) => a.rank - b.rank)
 		await Promise.all(
-			orderedSegments.map((segment, index) => ipcAPI.addNewSegment({ ...segment, rank: index }))
+			orderedSegments.map(async (segment, index) =>
+				check(await ipcAPI.addNewSegment({ ...segment, rank: index }), `segment "${segment.name}"`)
+			)
 		)
 
 		// Group parts by segmentId
@@ -131,10 +147,18 @@ export const importRundown = createAppAsyncThunk(
 			}
 		}
 
-		await Promise.all(orderedParts.map((part) => ipcAPI.addNewPart(part)))
-		await Promise.all(rundown.pieces.map((piece) => ipcAPI.addNewPiece(piece)))
+		await Promise.all(
+			orderedParts.map(async (part) =>
+				check(await ipcAPI.addNewPart(part), `part "${part.name}"`)
+			)
+		)
+		await Promise.all(
+			rundown.pieces.map(async (piece) =>
+				check(await ipcAPI.addNewPiece(piece), `piece "${piece.name}"`)
+			)
+		)
 
-		return createdRundown
+		return { rundown: createdRundown, failures }
 	}
 )
 
@@ -185,7 +209,7 @@ const rundownsSlice = createSlice({
 			})
 			.addCase(importRundown.fulfilled, (state, action) => {
 				// This must be a new rundown
-				state.push(action.payload)
+				state.push(action.payload.rundown)
 			})
 	}
 })

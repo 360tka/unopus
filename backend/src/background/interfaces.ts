@@ -197,8 +197,22 @@ export interface DefaultPartTemplate {
 	defaultPieces?: DefaultPieceTemplate[]
 }
 
+/** Site volume override, bound to the piece-type instance it was set for. */
+export interface PieceVolumeOverride {
+	volume: number
+	/** Absent only on legacy (pre-instance) entries; the startup migration binds those. */
+	instanceId?: string
+}
+
 export interface TypeManifest {
 	id: string
+	/** Server-computed identity of the stored document (read-only; stripped on write). */
+	revision?: string
+	/**
+	 * Server-generated identity of this manifest INSTANCE (read-only; stripped on write). Survives
+	 * edits and renames, but a deleted-and-recreated type with the same id gets a new one.
+	 */
+	instanceId?: string
 	entityType: TypeManifestEntity
 	name: string
 	shortName: string
@@ -413,6 +427,12 @@ export interface ApplicationSettings {
 	 */
 	showPartScriptExcerpt?: boolean
 	/**
+	 * Site-wide default clip volume (0–1) per piece type id, for piece types whose manifest
+	 * has a numeric `volume` payload field. Overrides the manifest `default` when a NEW piece
+	 * is created; existing pieces are unaffected. Absent key = use the manifest default.
+	 */
+	pieceVolumeDefaults?: Record<string, PieceVolumeOverride>
+	/**
 	 * When true, skipped parts/pieces show a Skipped status unless `editorChecked` is set.
 	 * When false, skip never invents a status badge from skip alone.
 	 */
@@ -602,7 +622,8 @@ export type MutationPartMove = {
 
 export type MutationPartRead = Pick<Part, 'id' | 'rundownId' | 'segmentId' | 'rank'>
 
-export type MutationPartUpdate = Pick<Part, 'id' | 'playlistId' | 'rundownId' | 'segmentId'> & Partial<Part>
+export type MutationPartUpdate = Pick<Part, 'id' | 'playlistId' | 'rundownId' | 'segmentId'> &
+	Partial<Part>
 
 export type MutationPartDelete = Pick<Part, 'id'>
 
@@ -612,11 +633,16 @@ export type MutationTypeManifestCreate = Pick<TypeManifest, 'id' | 'entityType'>
 export type MutationTypeManifestRead = Pick<DBTypeManifest, 'id' | 'entityType'>
 
 export type MutationTypeManifestUpdate = Pick<TypeManifest, 'id' | 'entityType'> & {
+	/** `revision` of the manifest the operator loaded; a mismatch refuses the update (required on the socket). */
+	expectedRevision?: string
 	update: Pick<TypeManifest, 'name' | 'shortName' | 'colour' | 'includeTypeInName' | 'id'> &
 		Partial<TypeManifest>
 }
 
-export type MutationTypeManifestDelete = Pick<TypeManifest, 'id' | 'entityType'>
+export type MutationTypeManifestDelete = Pick<TypeManifest, 'id' | 'entityType'> & {
+	/** `revision` of the manifest the operator reviewed; a mismatch refuses the delete. */
+	expectedRevision?: string
+}
 
 export type MutationRundownCreate = SetOptional<Rundown, 'id'>
 
@@ -668,9 +694,14 @@ export type MutationSegmentUpdate = Segment
 
 export type MutationSegmentDelete = Pick<Segment, 'id'>
 
-export type MutationApplicationSettingsCreate = ApplicationSettings
+/** Settings writes also accept the legacy bare-number override (normalised to `{ volume }` on write). */
+type WithLegacyVolumeDefaults = Omit<ApplicationSettings, 'pieceVolumeDefaults'> & {
+	pieceVolumeDefaults?: Record<string, PieceVolumeOverride | number>
+}
 
-export type MutationApplicationSettingsUpdate = ApplicationSettings
+export type MutationApplicationSettingsCreate = WithLegacyVolumeDefaults
+
+export type MutationApplicationSettingsUpdate = WithLegacyVolumeDefaults
 
 export enum CoreConnectionStatus {
 	CONNECTED = 'Connected',

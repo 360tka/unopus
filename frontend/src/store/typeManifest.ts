@@ -9,38 +9,85 @@ export interface ImportTypeManifestPayload {
 export interface UpdateTypeManifestPayload {
 	originalId: string
 	typeManifest: TypeManifest
+	/** `revision` of the manifest the operator loaded (stale-tab guard). */
+	expectedRevision?: string
 }
 export interface RemoveTypeManifestPayload {
 	id: string
 	entityType: TypeManifestEntity
+	/** `revision` of the manifest the operator reviewed (stale-tab guard). */
+	expectedRevision?: string
 }
 export interface RemoveTypeManifestsByEntityTypePayload {
 	entityType: TypeManifestEntity
 }
 
+/** Must match the backend's STALE_MANIFEST_CODE: the write named a manifest revision that is no longer current. */
+export const STALE_MANIFEST_CODE = 'STALE_MANIFEST'
+
+/** Failure acks arrive as an Error (e.g. Forbidden) or a plain `{ message, code? }` object. */
+function ackFailure(ack: unknown, fallback: string): Error {
+	const { message, code } = (ack && typeof ack === 'object' ? ack : {}) as {
+		message?: unknown
+		code?: unknown
+	}
+	return Object.assign(new Error(typeof message === 'string' && message ? message : fallback), {
+		...(typeof code === 'string' ? { code } : {})
+	})
+}
+
+/** True for an error (thrown value, incl. an unwrapped thunk rejection) caused by a stale revision. */
+export function isStaleManifestError(e: unknown): boolean {
+	return (
+		typeof e === 'object' && e !== null && (e as { code?: unknown }).code === STALE_MANIFEST_CODE
+	)
+}
+
+/** Server acks carry `true` on success; failures arrive as an error object. */
+function assertDeleteAck(ack: unknown): void {
+	if (ack !== true) {
+		throw ackFailure(ack, 'Delete was rejected by the server (insufficient permissions?)')
+	}
+}
+
+function assertManifestAck<T>(ack: T): T {
+	if (!ack || typeof ack !== 'object' || !('id' in ack) || !(ack as { id?: unknown }).id) {
+		throw ackFailure(ack, 'Change was rejected by the server (insufficient permissions?)')
+	}
+	return ack
+}
+
 export const addNewTypeManifest = createAppAsyncThunk(
 	'typeManifest/addNewTypeManifest',
 	async (entityType: TypeManifestEntity) => {
-		return ipcAPI.addNewTypeManifest({
-			id: nanoid(),
-			name: `New ${entityType} type`,
-			shortName: '',
-			colour: '#000000',
-			payload: [],
-			entityType
-		})
+		return assertManifestAck(
+			await ipcAPI.addNewTypeManifest({
+				id: nanoid(),
+				name: `New ${entityType} type`,
+				shortName: '',
+				colour: '#000000',
+				payload: [],
+				entityType
+			})
+		)
 	}
 )
 export const importTypeManifest = createAppAsyncThunk(
 	'typeManifest/importTypesManifest',
 	async (payload: ImportTypeManifestPayload) => {
-		return ipcAPI.addNewTypeManifest(payload.typeManifest)
+		return assertManifestAck(await ipcAPI.addNewTypeManifest(payload.typeManifest))
 	}
 )
 export const updateTypeManifest = createAppAsyncThunk(
 	'typeManifest/updateTypeManifest',
 	async (payload: UpdateTypeManifestPayload) => {
-		const newDoc = await ipcAPI.updateTypeManifest(payload.originalId, payload.typeManifest)
+		const newDoc = assertManifestAck(
+			await ipcAPI.updateTypeManifest(
+				payload.originalId,
+				payload.typeManifest,
+				payload.expectedRevision
+			)
+		)
 		return {
 			newDoc,
 			oldId: payload.originalId
@@ -50,14 +97,16 @@ export const updateTypeManifest = createAppAsyncThunk(
 export const removeTypeManifest = createAppAsyncThunk(
 	'typeManifest/removeTypeManifest',
 	async (payload: RemoveTypeManifestPayload) => {
-		await ipcAPI.removeTypeManifest(payload.id, payload.entityType)
+		assertDeleteAck(
+			await ipcAPI.removeTypeManifest(payload.id, payload.entityType, payload.expectedRevision)
+		)
 		return payload
 	}
 )
 export const removeTypeManifestsByEntityType = createAppAsyncThunk(
 	'typeManifest/removeTypeManifestsByEntityType',
 	async (payload: RemoveTypeManifestsByEntityTypePayload) => {
-		await ipcAPI.removeTypeManifestsByEntityType(payload.entityType)
+		assertDeleteAck(await ipcAPI.removeTypeManifestsByEntityType(payload.entityType))
 		return payload
 	}
 )

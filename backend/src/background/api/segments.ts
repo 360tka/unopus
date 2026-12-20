@@ -50,7 +50,8 @@ async function mutateSegment(segment: Segment): Promise<MutatedSegment> {
 	}
 }
 
-function deleteFailedPresetSegment(segmentId: string): void {
+/** Returns the error when the cleanup itself failed. */
+function deleteFailedPresetSegment(segmentId: string): Error | undefined {
 	try {
 		db.exec('BEGIN TRANSACTION')
 		db.prepare('DELETE FROM pieces WHERE segmentId = ?').run(segmentId)
@@ -62,6 +63,7 @@ function deleteFailedPresetSegment(segmentId: string): void {
 			db.exec('ROLLBACK')
 		} catch {}
 		console.error('Failed to clean up partial preset segment', segmentId, error)
+		return error as Error
 	}
 }
 
@@ -631,9 +633,14 @@ export const mutations = {
 						presetPieces: template.defaultPieces
 					})
 					if (partError || !createdPart) {
-						deleteFailedPresetSegment(segment.id)
+						const cleanupError = deleteFailedPresetSegment(segment.id)
+						const error =
+							partError ?? new Error(`Failed to materialize preset part: ${template.partType}`)
+						if (!cleanupError) return { error }
 						return {
-							error: partError ?? new Error(`Failed to materialize preset part: ${template.partType}`)
+							error: new Error(
+								`${error.message}. The incomplete segment could not be removed (${cleanupError.message}); delete it before retrying.`
+							)
 						}
 					}
 				}
@@ -1088,7 +1095,12 @@ export function registerSegmentsHandlers(socket: Socket, io: Server) {
 							pieces: piecesResult.result
 						})
 					}
-					callback(result || error)
+					// A raw Error JSON-serializes to `{}`, which the editor cannot tell apart from a Segment.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Segment create failed')
+						}
+					)
 				}
 				break
 			case IpcOperationType.Copy:

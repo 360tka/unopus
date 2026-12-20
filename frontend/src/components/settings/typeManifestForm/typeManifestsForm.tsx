@@ -14,6 +14,7 @@ import './typesForm.scss'
 import { useToasts } from '~/components/toasts/useToasts'
 import { TypeManifestForm } from './typeManifestForm'
 import { DropImportZone } from '~/components/files/dropImportZone'
+import { errorMessage } from '~/lib/errorMessage'
 
 export function TypeManifestsForm({
 	typeManifests,
@@ -31,7 +32,7 @@ export function TypeManifestsForm({
 
 	// Add new type
 	const addType = () => {
-		dispatch(addNewTypeManifest(entityType)).catch((e) => {
+		dispatch(addNewTypeManifest(entityType)).unwrap().catch((e) => {
 			console.error(e)
 			toasts.show({ headerContent: `Adding ${title}`, bodyContent: 'Unexpected error' })
 		})
@@ -60,20 +61,36 @@ export function TypeManifestsForm({
 			return
 		}
 
-		await Promise.all(
+		const results = await Promise.allSettled(
 			imported.map(async (t) => {
 				const existing = typeManifests.find((m) => m.id === t.id)
 				if (existing) {
-					await dispatch(updateTypeManifest({ originalId: existing.id, typeManifest: t }))
+					await dispatch(
+						updateTypeManifest({
+							originalId: existing.id,
+							typeManifest: t,
+							expectedRevision: existing.revision
+						})
+					).unwrap()
 				} else {
-					await dispatch(importTypeManifest({ typeManifest: t }))
+					await dispatch(importTypeManifest({ typeManifest: t })).unwrap()
 				}
 			})
 		)
 
+		const failed = results.flatMap((r, i) =>
+			r.status === 'rejected'
+				? [`${imported[i].id} (${errorMessage(r.reason, 'failed')})`]
+				: []
+		)
+		const succeeded = imported.filter((_, i) => results[i].status === 'fulfilled').map((t) => t.id)
+		if (failed.length > 0) console.error('Import failures', failed)
 		toasts.show({
 			headerContent: `Import ${title}`,
-			bodyContent: `Imported ${imported.length} item${imported.length === 1 ? '' : 's'}`
+			bodyContent:
+				failed.length === 0
+					? `Imported ${succeeded.length} item${succeeded.length === 1 ? '' : 's'}`
+					: `Imported ${succeeded.length}${succeeded.length ? ` (${succeeded.join(', ')})` : ''}; failed ${failed.length}: ${failed.join('; ')}`
 		})
 	}
 
@@ -85,7 +102,7 @@ export function TypeManifestsForm({
 			console.error(e)
 			toasts.show({
 				headerContent: `Import ${title}`,
-				bodyContent: e instanceof Error ? e.message : 'Import failed'
+				bodyContent: errorMessage(e, 'Import failed')
 			})
 		}
 	}
@@ -109,7 +126,7 @@ export function TypeManifestsForm({
 			console.error(e)
 			toasts.show({
 				headerContent: `Delete ${title}`,
-				bodyContent: e instanceof Error ? e.message : 'Delete failed'
+				bodyContent: errorMessage(e, 'Delete failed')
 			})
 		} finally {
 			setDeletingAll(false)

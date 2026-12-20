@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { Alert, Button } from 'react-bootstrap'
 import './dropImportZone.scss'
+import { errorMessage } from '~/lib/errorMessage'
 
 interface DropImportZoneProps {
 	label: string
@@ -22,7 +23,7 @@ export function DropImportZone({ label, accept = '.json', onFile }: DropImportZo
 			try {
 				await onFile(file)
 			} catch (e) {
-				setMessage(e instanceof Error ? e.message : 'Import failed')
+				setMessage(errorMessage(e, 'Import failed'))
 			}
 		},
 		[onFile]

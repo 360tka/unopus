@@ -22,6 +22,8 @@ import type { AuthenticatedSocket } from '../auth/socketAuth'
 import type { SessionUser } from '../auth/types'
 import { forbidRundownMutation } from '../auth/roles'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
+import { needsVolumeOverrides, payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { resolveSourceEnabled, trimSourceText } from '../sourcePayload'
 import { spliceReorder, resolveReorderTargetIndex } from '../util'
 import { encodeJsonMergePatchClears } from '../jsonMergePatch'
@@ -77,7 +79,10 @@ function getNextPieceRank(partId: string): number {
 }
 
 export const mutations = {
-	async create(payload: MutationPieceCreate): Promise<{ result?: Piece; error?: Error }> {
+	async create(
+		payload: MutationPieceCreate,
+		options: { preserveAbsentVolume?: boolean } = {}
+	): Promise<{ result?: Piece; error?: Error }> {
 		const { result: pieceTypeManifests } = await typeManifestMutations.read({
 			entityType: TypeManifestEntity.Piece
 		})
@@ -108,10 +113,20 @@ export const mutations = {
 			db.exec('BEGIN')
 
 			const pieceManifest = pieceTypeManifestList.find((m) => m.id === resolvedPieceType)
-			const payloadFromDefaults: Record<string, string | number | boolean> = {}
-			for (const field of pieceManifest?.payload ?? []) {
-				if (field.default === undefined) continue
-				payloadFromDefaults[field.id] = field.default
+			// Copies/relocations keep the source's absent volume: only the manifest's own
+			// defaults apply (no site override, no hard fallback), as before site defaults existed.
+			let payloadFromDefaults: Record<string, string | number | boolean>
+			if (options.preserveAbsentVolume) {
+				payloadFromDefaults = {}
+				for (const field of pieceManifest?.payload ?? []) {
+					if (field.default !== undefined) payloadFromDefaults[field.id] = field.default
+				}
+			} else {
+				// Settings are read only when the default is actually needed.
+				payloadFromDefaults = payloadDefaultsForManifest(
+					pieceManifest,
+					needsVolumeOverrides(pieceManifest, payload.payload) ? readPieceVolumeDefaults() : undefined
+				)
 			}
 			const callerPayload = payload.payload ?? {}
 			const definedCallerPayload: Record<string, string | number | boolean> = {}
@@ -209,16 +224,19 @@ export const mutations = {
 						targetSegmentId = targetPart.segmentId
 					}
 
-					const { result: newPiece, error: createError } = await mutations.create({
-						...sourcePiece,
-						playlistId: targetPlaylistId,
-						rundownId: targetRundownId,
-						segmentId: targetSegmentId,
-						partId: targetPartId,
-						name: `${sourcePiece.name}${!payload.preserveName ? ' Copy' : ''}`,
-						id: undefined,
-						rank: undefined
-					})
+					const { result: newPiece, error: createError } = await mutations.create(
+						{
+							...sourcePiece,
+							playlistId: targetPlaylistId,
+							rundownId: targetRundownId,
+							segmentId: targetSegmentId,
+							partId: targetPartId,
+							name: `${sourcePiece.name}${!payload.preserveName ? ' Copy' : ''}`,
+							id: undefined,
+							rank: undefined
+						},
+						{ preserveAbsentVolume: true }
+					)
 
 					if (createError) returnedError = createError
 					else result = newPiece
@@ -545,7 +563,12 @@ export function registerPiecesHandlers(socket: Socket, io: Server) {
 				{
 					const editor = (socket as AuthenticatedSocket).data.user
 					const { result, error } = await handleCreatePiece(payload, io, editor)
-					callback(result || error)
+					// A raw Error JSON-serializes to `{}`, which the editor cannot tell apart from a Piece.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Piece create failed')
+						}
+					)
 				}
 				break
 			case IpcOperationType.Copy:

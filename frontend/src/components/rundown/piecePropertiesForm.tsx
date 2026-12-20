@@ -40,6 +40,8 @@ import {
 	resolvePieceName,
 	previewPayloadSnapshotKey
 } from '~/util/pieceName'
+import { overrideVolumeFor } from '~backend/background/pieceVolumeDefaults'
+import { omitUntouchedVolume } from '~/util/untouchedVolume'
 import { fetchWhisperUrl, transcribeMedia } from '~/lib/mediaApi'
 import { resolvePartAutoName } from '~/util/partAutoName'
 import {
@@ -214,12 +216,28 @@ function PayloadField({
 	piece: Piece
 	durationFromMediaRef: React.MutableRefObject<'none' | 'set' | 'clear'>
 }) {
+	const pieceManifest = useAppSelector((state) =>
+		state.typeManifests.manifests?.find(
+			(m) => m.entityType === TypeManifestEntity.Piece && m.id === piece.pieceType
+		)
+	)
+	const siteOverrides = useAppSelector((state) => state.settings.settings?.pieceVolumeDefaults)
+	const siteVolumeDefault = pieceManifest ? overrideVolumeFor(pieceManifest, siteOverrides) : undefined
+	const volumeFallback =
+		siteVolumeDefault ?? (typeof fieldInfo.default === 'number' ? fieldInfo.default : 1)
 	return (
 		<form.Field
 			key={`payload.${fieldInfo.id}`}
 			name={`payload.${fieldInfo.id}`}
 			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			children={(field: any) => (
+			children={(field: any) => {
+				// Untouched with nothing stored: the form value is only the manifest seed, so show
+				// the effective (site) default; submit omits it (see omitUntouchedVolume).
+				const shownVolume =
+					piece.payload?.volume === undefined && !field.state.meta.isDirty
+						? volumeFallback
+						: field.state.value
+				return (
 				<>
 					<Form.Group className="mb-3">
 						<Form.Label htmlFor={field.name}>{fieldInfo.label}:</Form.Label>
@@ -320,11 +338,9 @@ function PayloadField({
 										max={1}
 										step={0.05}
 										value={
-											typeof field.state.value === 'number' && Number.isFinite(field.state.value)
-												? Math.min(1, Math.max(0, field.state.value))
-												: typeof fieldInfo.default === 'number'
-													? fieldInfo.default
-													: 0.5
+											typeof shownVolume === 'number' && Number.isFinite(shownVolume)
+												? Math.min(1, Math.max(0, shownVolume))
+												: volumeFallback
 										}
 										onBlur={field.handleBlur}
 										onChange={(e) => field.handleChange(Number(e.target.value))}
@@ -338,14 +354,12 @@ function PayloadField({
 										type="number"
 										min={0}
 										max={1}
-										step={0.05}
+										step="any"
 										style={{ maxWidth: '6rem' }}
 										value={
-											field.state.value === undefined ||
-											field.state.value === null ||
-											field.state.value === ''
+											shownVolume === undefined || shownVolume === null || shownVolume === ''
 												? ''
-												: Number(field.state.value)
+												: Number(shownVolume)
 										}
 										onBlur={field.handleBlur}
 										onChange={(e) => {
@@ -467,7 +481,8 @@ function PayloadField({
 					</Form.Group>
 					<FieldInfo field={field} />
 				</>
-			)}
+				)
+			}}
 		/>
 	)
 }
@@ -569,6 +584,8 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 	/** SRC piece: `source` is the primary editorial field — show it before timing/other. */
 	const sourceAtTop = piece.pieceType === 'source'
 
+	// Persisted form defaults stay manifest-only; the site volume override is display-only
+	// (see PayloadField), so editing another field never writes a volume the user didn't pick.
 	const payloadFieldDefaults: Record<string, string | number | boolean> = {}
 	for (const field of manifest?.payload ?? []) {
 		if (field.default !== undefined) {
@@ -592,10 +609,14 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 			}
 		},
 		onSubmit: async (values) => {
-			const mergedPayload: Record<string, PayloadValue> = {
-				...(piece.payload ?? {}),
-				...((values.value.payload ?? {}) as Record<string, PayloadValue>)
-			}
+			const mergedPayload = omitUntouchedVolume(
+				{
+					...(piece.payload ?? {}),
+					...((values.value.payload ?? {}) as Record<string, PayloadValue>)
+				},
+				piece.payload,
+				Boolean(form.getFieldMeta('payload.volume' as 'payload')?.isDirty)
+			) as Record<string, PayloadValue>
 			if (piece.pieceType === 'wipe') {
 				mergedPayload.cutPoint = resolveWipeCutPointMs({ payload: mergedPayload })
 			}

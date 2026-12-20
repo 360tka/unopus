@@ -13,6 +13,12 @@ describe('resolveScriptRowTextMode', () => {
 		assert.equal(resolveScriptRowTextMode(undefined, false), 'none')
 	})
 
+	it("never yields 'full' from the site default, even for a bogus site value", () => {
+		assert.equal(resolveScriptRowTextMode(null, 'full' as unknown as boolean), 'excerpt')
+		assert.equal(resolveScriptRowTextMode(null, true), 'excerpt')
+		assert.equal(resolveScriptRowTextMode(null, false), 'none')
+	})
+
 	it('lets the account mode win over the site default', () => {
 		assert.equal(resolveScriptRowTextMode('none', true), 'none')
 		assert.equal(resolveScriptRowTextMode('excerpt', false), 'excerpt')

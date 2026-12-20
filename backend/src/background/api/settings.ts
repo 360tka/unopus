@@ -4,15 +4,33 @@ import {
 	ApplicationSettings,
 	MutationApplicationSettingsCreate,
 	MutationApplicationSettingsUpdate,
+	MutationTypeManifestCreate,
+	type PieceVolumeOverride,
+	TypeManifest,
 	TypeManifestEntity
 } from '../interfaces'
 import { db } from '../db'
 import { defaultRundownManifest, loadTypeManifestsFromAssets, TYPE_MANIFESTS } from '../manifest'
-import { mutations as typeManifestMutations } from './typeManifests'
+import {
+	insertTypeManifest,
+	updateTypeManifest,
+	deleteTypeManifest,
+	inTransaction,
+	assignMissingInstanceIds,
+	mutations as typeManifestMutations
+} from './typeManifests'
+import type { SettingsAck } from './api'
 import { mutations as rundownMutations } from './rundowns'
 import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
+import { liveSocketRole } from '../auth/authStore'
+import {
+	bindPieceVolumeDefaults,
+	dropInertPieceVolumeDefaults,
+	readPieceManifestInstances,
+	readPieceVolumeDefaults
+} from '../pieceVolumeDefaultsStore'
 import { isValidHttpUrl, isValidPreviewBaseUrl, normalizeBaseUrl } from '../settingsResolver'
 import {
 	DEFAULT_DAILY_CLONE_TIMEZONE,
@@ -20,6 +38,7 @@ import {
 	isValidIanaTimeZone
 } from '../dailyGenerationTime'
 import { DEFAULT_SCRIPT_CPS, normalizeScriptCps } from '../scriptReadingTime'
+import { normalizePieceVolumeDefaults } from '../pieceVolumeDefaults'
 import type { IluDurationMode } from '../interfaces'
 
 /**
@@ -45,6 +64,7 @@ function normalizeEditorSettings(settings: ApplicationSettings): ApplicationSett
 	normalized.requireEditorCheckForAir = Boolean(normalized.requireEditorCheckForAir)
 	normalized.ignoreCoreContentStatus = Boolean(normalized.ignoreCoreContentStatus)
 	normalized.showPartScriptExcerpt = normalized.showPartScriptExcerpt !== false
+	normalized.pieceVolumeDefaults = normalizePieceVolumeDefaults(normalized.pieceVolumeDefaults)
 
 	return normalized
 }
@@ -158,15 +178,20 @@ export const mutations = {
 		payload: MutationApplicationSettingsCreate
 	): Promise<{ result?: ApplicationSettings; error?: Error }> {
 		const { error: validationError, normalized } = await validateDailyTemplateSettings(
-			payload,
-			{ strictTemplateId: true }
+			payload as ApplicationSettings,
+			{
+				strictTemplateId: true
+			}
 		)
 		if (validationError) {
 			return { error: validationError }
 		}
 
+		// Normalise only: eligibility (known piece type with a numeric `volume` field) is applied
+		// at use time, so stale ids stay inert instead of being pruned by a manifest read here.
 		const document = {
-			...normalized
+			...normalized,
+			pieceVolumeDefaults: normalizePieceVolumeDefaults(normalized.pieceVolumeDefaults)
 		}
 
 		try {
@@ -197,8 +222,7 @@ export const mutations = {
 
 			if (result) {
 				const parsed = JSON.parse(result.document) as ApplicationSettings
-				const { error: validationError, normalized } =
-					await validateDailyTemplateSettings(parsed)
+				const { error: validationError, normalized } = await validateDailyTemplateSettings(parsed)
 				// Non-strict: dangling template ids are cleared; only time/timezone errors surface.
 				if (validationError) {
 					return { error: validationError }
@@ -229,26 +253,31 @@ export const mutations = {
 		const { result: existing } = await this.readRaw()
 		const merged: ApplicationSettings = {
 			...(existing ?? {}),
-			...payload
+			...(payload as ApplicationSettings)
 		}
 
 		const explicitTemplateId = Object.prototype.hasOwnProperty.call(
 			payload,
 			'dailyTemplateRundownId'
 		)
-		const { error: validationError, normalized } = await validateDailyTemplateSettings(
-			merged,
-			{ strictTemplateId: explicitTemplateId }
-		)
+		const { error: validationError, normalized } = await validateDailyTemplateSettings(merged, {
+			strictTemplateId: explicitTemplateId
+		})
 		if (validationError) {
 			return { error: validationError }
 		}
 
+		// Absent field = leave stored overrides untouched; present = replaced wholesale (see UPDATE below).
+		const hasVolumeDefaults = Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')
+
 		const update: ApplicationSettings = {
-			...payload,
+			...(payload as ApplicationSettings),
 			scriptCps: normalized.scriptCps,
 			iluDurationMode: normalized.iluDurationMode,
 			showPartScriptExcerpt: normalized.showPartScriptExcerpt,
+			pieceVolumeDefaults: hasVolumeDefaults
+				? normalizePieceVolumeDefaults(payload.pieceVolumeDefaults)
+				: undefined,
 			skipStatusUnlessEditorChecked: normalized.skipStatusUnlessEditorChecked,
 			requireEditorCheckForAir: normalized.requireEditorCheckForAir,
 			ignoreCoreContentStatus: normalized.ignoreCoreContentStatus,
@@ -290,22 +319,30 @@ export const mutations = {
 			update.whisperUrl = normalizedUrl
 		}
 
-		const previousTimezone =
-			existing?.dailyCloneTimezone?.trim() || DEFAULT_DAILY_CLONE_TIMEZONE
+		const previousTimezone = existing?.dailyCloneTimezone?.trim() || DEFAULT_DAILY_CLONE_TIMEZONE
 		const nextTimezone = normalized.dailyCloneTimezone?.trim() || DEFAULT_DAILY_CLONE_TIMEZONE
 		const templateId = normalized.dailyTemplateRundownId?.trim()
 
 		try {
+			// One statement: patch the other fields, then replace the volume map wholesale with
+			// json_set (json_patch would deep-merge it). No prior read decides what gets removed.
+			const patchedDocument = `(SELECT json_patch(settings.document, json(?)) FROM settings WHERE id = 'settings')`
 			const stmt = db.prepare(`
 				UPDATE settings
-				SET document = (SELECT json_patch(settings.document, json(?)) FROM settings WHERE id = 'settings')
+				SET document = ${
+					hasVolumeDefaults
+						? `json_set(${patchedDocument}, '$.pieceVolumeDefaults', json(?))`
+						: patchedDocument
+				}
 				WHERE id = 'settings';
 			`)
 
 			// json_patch cannot remove keys with undefined — encode explicit clears as JSON null.
 			const clearInheritedTemplateId =
-				!explicitTemplateId && Boolean(existing?.dailyTemplateRundownId && !normalized.dailyTemplateRundownId)
+				!explicitTemplateId &&
+				Boolean(existing?.dailyTemplateRundownId && !normalized.dailyTemplateRundownId)
 			const patch: Record<string, unknown> = { ...update }
+			delete patch.pieceVolumeDefaults
 			if (!explicitTemplateId) {
 				delete patch.dailyTemplateRundownId
 			}
@@ -326,7 +363,33 @@ export const mutations = {
 				}
 			}
 
-			stmt.run(JSON.stringify(patch))
+			// A stale form can resubmit overrides for a Piece type that was deleted, or deleted and
+			// recreated under the same id (a different instance). Keep only entries bound to the
+			// CURRENT instance of a current Piece manifest; an unbound entry (legacy bare number) is
+			// bound to it. A stale entry is ignored, so it leaves the current instance's stored override
+			// as is; only an id absent from the submitted map is a removal. The manifest read and the
+			// write share one transaction, and a read failure throws, failing the save (never wipes the map).
+			inTransaction(() => {
+				const params = [JSON.stringify(patch)]
+				if (hasVolumeDefaults) {
+					const instances = readPieceManifestInstances()
+					const stored = readPieceVolumeDefaults()
+					const kept: Record<string, PieceVolumeOverride> = {}
+					for (const [id, entry] of Object.entries(update.pieceVolumeDefaults ?? {})) {
+						if (!instances.has(id)) continue
+						const current = instances.get(id)
+						if (entry.instanceId !== undefined && entry.instanceId !== current) {
+							if (stored[id] && stored[id].instanceId === current) kept[id] = stored[id]
+							continue
+						}
+						kept[id] = current
+							? { volume: entry.volume, instanceId: current }
+							: { volume: entry.volume }
+					}
+					params.push(JSON.stringify(kept))
+				}
+				stmt.run(...params)
+			})
 			if (clearInheritedTemplateId && existing?.dailyTemplateRundownId) {
 				db.prepare(
 					`
@@ -372,22 +435,60 @@ export const mutations = {
 			return { error: e as Error }
 		}
 	},
-	async reset(): Promise<{ result?: ApplicationSettings; error?: Error }> {
-		await resetTypeManifestsToDefaults()
-
-		return await this.read()
+	/**
+	 * Reset type manifests. The transaction outcome (`error`) is separate from the post-commit settings
+	 * read: if the reset committed but the read fails, `warning` is set and `error` is not.
+	 */
+	async reset(): Promise<ManifestWriteOutcome> {
+		let usedStartupSnapshot: boolean
+		try {
+			usedStartupSnapshot = resetTypeManifestsToDefaults()
+		} catch (e) {
+			console.error(e)
+			return { error: e as Error }
+		}
+		return { ...(await this.readAfterCommit()), usedStartupSnapshot }
 	},
 	async reloadManifestsFromAssets(
 		options?: ReloadTypeManifestsOptions
-	): Promise<{ result?: ApplicationSettings; error?: Error }> {
-		await upsertTypeManifestsFromAssets(options)
-		return await this.read()
+	): Promise<ManifestWriteOutcome> {
+		try {
+			upsertTypeManifestsFromAssets(options)
+		} catch (e) {
+			console.error(e)
+			return { error: e as Error }
+		}
+		return this.readAfterCommit()
+	},
+	async readAfterCommit(): Promise<{ result?: ApplicationSettings; warning?: string }> {
+		const { result, error } = await this.read()
+		return error
+			? { warning: `Changes were saved, but settings could not be re-read: ${error.message}` }
+			: { result }
 	}
+}
+
+export interface ManifestWriteOutcome {
+	/** Set only when the manifest transaction failed (and rolled back). */
+	error?: Error
+	result?: ApplicationSettings
+	/** The transaction committed but a later read failed. */
+	warning?: string
+	usedStartupSnapshot?: boolean
 }
 
 export interface ReloadTypeManifestsOptions {
 	/** When true, delete piece/part/segment types that are not present in /assets/ */
 	removeOrphans?: boolean
+}
+
+function ackOf({ error, usedStartupSnapshot, warning }: ManifestWriteOutcome): SettingsAck {
+	if (error) return { ok: false, error: error.message || 'Unknown error' }
+	return {
+		ok: true,
+		...(usedStartupSnapshot ? { usedStartupSnapshot: true } : {}),
+		...(warning ? { warning } : {})
+	}
 }
 
 /**
@@ -396,9 +497,13 @@ export interface ReloadTypeManifestsOptions {
 export function registerSettingsHandlers(socket: Socket, _io: Server) {
 	socket.on('settings', async (action, payload, callback) => {
 		if (action !== IpcOperationType.Read) {
-			const denied = forbidRundownMutation((socket as AuthenticatedSocket).data.user?.role)
+			// Re-check the role at write time: the handshake role is stale after a demotion/deactivation.
+			const sessionUser = (socket as AuthenticatedSocket).data.user
+			const denied = forbidRundownMutation(liveSocketRole(sessionUser))
 			if (denied) {
-				callback(denied)
+				callback(
+					action === 'reset' || action === 'reloadManifests' ? ackOf({ error: denied }) : denied
+				)
 				return
 			}
 		}
@@ -423,16 +528,18 @@ export function registerSettingsHandlers(socket: Socket, _io: Server) {
 				break
 			case 'reset':
 				{
-					const { result, error } = await mutations.reset()
-					callback(result || error)
+					callback(ackOf(await mutations.reset()))
 				}
 				break
 			case 'reloadManifests':
 				{
-					const { result, error } = await mutations.reloadManifestsFromAssets(
-						payload as ReloadTypeManifestsOptions | undefined
+					callback(
+						ackOf(
+							await mutations.reloadManifestsFromAssets(
+								payload as ReloadTypeManifestsOptions | undefined
+							)
+						)
 					)
-					callback(result || error)
 				}
 				break
 			default:
@@ -448,136 +555,96 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
 	scriptCps: DEFAULT_SCRIPT_CPS,
 	iluDurationMode: 'auto',
 	showPartScriptExcerpt: true,
+	pieceVolumeDefaults: {},
 	skipStatusUnlessEditorChecked: true,
 	requireEditorCheckForAir: false,
 	ignoreCoreContentStatus: false
 }
 
 /**
- * Delete all type manifests from the database.
+ * Seed the rundown manifest plus the given asset snapshot. Synchronous and transaction-free so a
+ * caller can run it inside one `inTransaction`.
  */
-async function deleteAllTypeManifests(): Promise<void> {
-	const { result } = await typeManifestMutations.read({})
-	if (!Array.isArray(result)) return
-
-	for (const manifest of result) {
-		await typeManifestMutations.delete({ id: manifest.id, entityType: manifest.entityType })
-	}
-}
-
-/**
- * Seed default type manifests from bundled assets.
- */
-async function seedDefaultTypeManifests(): Promise<void> {
-	const { error: rundownError } = await typeManifestMutations.create({
+function seedDefaultTypeManifests(assetManifests: TypeManifest[]): void {
+	insertTypeManifest({
 		id: 'rundown',
 		entityType: TypeManifestEntity.Rundown,
 		payload: defaultRundownManifest.payload
 	})
-	if (rundownError) {
-		console.error('Failed to seed rundown typeManifest:', rundownError)
-		throw rundownError
-	}
-
-	for (const typeManifest of TYPE_MANIFESTS) {
-		const { error } = await typeManifestMutations.create(typeManifest)
-		if (error) {
-			console.error(
-				`Failed to seed typeManifest ${typeManifest.entityType}/${typeManifest.id}:`,
-				error
-			)
-			throw error
-		}
-	}
+	for (const typeManifest of assetManifests) insertTypeManifest(typeManifest)
 }
 
 /**
- * Update type manifests from bundled assets, optionally removing orphans.
+ * Update type manifests from bundled assets, optionally removing orphans. All writes (upserts and
+ * orphan deletes with their override pruning) run in ONE transaction: any failure rolls back the lot.
  */
-async function upsertTypeManifestsFromAssets(
-	options?: ReloadTypeManifestsOptions
-): Promise<void> {
+function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): void {
 	// Always re-read JSON from disk so Settings → Reload picks up megarepo
 	// asset edits without requiring a backend restart.
 	const assetManifests = loadTypeManifestsFromAssets()
-
-	const { result: existingManifests } = await typeManifestMutations.read({})
-	const existingList = Array.isArray(existingManifests) ? existingManifests : []
-	const existingKeys = new Set(
-		existingList.map((manifest) => `${manifest.entityType}:${manifest.id}`)
-	)
-
-	const assetKeys = new Set<string>([
-		`${TypeManifestEntity.Rundown}:${defaultRundownManifest.id}`,
-		...assetManifests.map((manifest) => `${manifest.entityType}:${manifest.id}`)
-	])
-
-	const rundownKey = `${TypeManifestEntity.Rundown}:${defaultRundownManifest.id}`
-	if (existingKeys.has(rundownKey)) {
-		const { error: rundownUpdateError } = await typeManifestMutations.update({
-			id: defaultRundownManifest.id,
-			entityType: TypeManifestEntity.Rundown,
-			update: defaultRundownManifest
-		})
-		if (rundownUpdateError) {
-			console.error('Failed to update rundown typeManifest:', rundownUpdateError)
-			throw rundownUpdateError
-		}
-	} else {
-		const { error: rundownCreateError } = await typeManifestMutations.create({
-			id: defaultRundownManifest.id,
-			entityType: TypeManifestEntity.Rundown,
-			payload: defaultRundownManifest.payload
-		})
-		if (rundownCreateError) {
-			console.error('Failed to create rundown typeManifest:', rundownCreateError)
-			throw rundownCreateError
-		}
+	const rundown = {
+		id: defaultRundownManifest.id,
+		entityType: TypeManifestEntity.Rundown,
+		payload: defaultRundownManifest.payload
 	}
+	const keyOf = (m: { entityType: string; id: string }) => `${m.entityType}:${m.id}`
 
-	for (const typeManifest of assetManifests) {
-		const key = `${typeManifest.entityType}:${typeManifest.id}`
-		if (existingKeys.has(key)) {
-			const { error } = await typeManifestMutations.update({
-				id: typeManifest.id,
-				entityType: typeManifest.entityType,
-				update: typeManifest
-			})
-			if (error) {
-				console.error(`Failed to update typeManifest ${key}:`, error)
-				throw error
-			}
-		} else {
-			const { error } = await typeManifestMutations.create(typeManifest)
-			if (error) {
-				console.error(`Failed to create typeManifest ${key}:`, error)
-				throw error
+	inTransaction(() => {
+		const existingList = (
+			db.prepare(`SELECT id, entityType FROM typeManifests`).all() as Array<{
+				id: string
+				entityType: TypeManifestEntity
+			}>
+		).map((row) => ({ id: row.id, entityType: row.entityType }))
+		const existingKeys = new Set(existingList.map(keyOf))
+
+		// The rundown manifest is replaced wholesale from the bundled default.
+		const upserts = [
+			{ ...rundown, update: defaultRundownManifest },
+			...assetManifests.map((m) => ({ ...m, update: m }))
+		]
+		for (const { update, ...manifest } of upserts) {
+			if (existingKeys.has(keyOf(manifest))) {
+				updateTypeManifest({ id: manifest.id, entityType: manifest.entityType, update })
+			} else {
+				insertTypeManifest(manifest as MutationTypeManifestCreate)
 			}
 		}
-	}
 
-	if (options?.removeOrphans) {
-		for (const existing of existingList) {
-			const key = `${existing.entityType}:${existing.id}`
-			if (assetKeys.has(key)) continue
-			const { error } = await typeManifestMutations.delete({
-				id: existing.id,
-				entityType: existing.entityType
-			})
-			if (error) {
-				console.error(`Failed to delete orphan typeManifest ${key}:`, error)
-				throw error
+		if (options?.removeOrphans) {
+			const assetKeys = new Set([keyOf(rundown), ...assetManifests.map(keyOf)])
+			for (const existing of existingList) {
+				if (!assetKeys.has(keyOf(existing))) deleteTypeManifest(existing)
 			}
 		}
-	}
+	})
 }
 
 /**
- * Reset type manifests to bundled defaults (delete all, then seed).
+ * Reset type manifests to the current asset files in ONE transaction: drop overrides that were
+ * already inert (so rebinding can't revive them), delete, reseed (every type is
+ * a NEW instance), then rebind the overrides of Piece ids that exist again (others are dropped). Any
+ * failure rolls everything back. The assets are read once, up front, and that snapshot drives the
+ * reseed.
  */
-async function resetTypeManifestsToDefaults(): Promise<void> {
-	await deleteAllTypeManifests()
-	await seedDefaultTypeManifests()
+function resetTypeManifestsToDefaults(): boolean {
+	let assetManifests: TypeManifest[]
+	let usedStartupSnapshot = false
+	try {
+		assetManifests = loadTypeManifestsFromAssets()
+	} catch (e) {
+		// Live files unreadable/malformed: use the boot snapshot instead.
+		console.warn('Reset: asset files unreadable, using the startup snapshot instead:', e)
+		assetManifests = TYPE_MANIFESTS
+		usedStartupSnapshot = true
+	}
+	inTransaction(() => {
+		dropInertPieceVolumeDefaults()
+		db.prepare(`DELETE FROM typeManifests`).run()
+		seedDefaultTypeManifests(assetManifests)
+		bindPieceVolumeDefaults()
+	})
+	return usedStartupSnapshot
 }
 
 /**
@@ -590,9 +657,15 @@ export async function initializeDefaults() {
 	}
 
 	const { result: existingManifests } = await typeManifestMutations.read({})
-	if (Array.isArray(existingManifests) && existingManifests.length > 0) {
-		return
+	if (!Array.isArray(existingManifests) || existingManifests.length === 0) {
+		inTransaction(() => seedDefaultTypeManifests(loadTypeManifestsFromAssets()))
 	}
 
-	await seedDefaultTypeManifests()
+	// Idempotent upgrade, after seeding so an empty table can't drop bundled-id overrides:
+	// instance ids for pre-instance rows, then bind legacy bare-number overrides to the
+	// instance of their (current) Piece type; overrides with no Piece type are dropped.
+	inTransaction(() => {
+		assignMissingInstanceIds()
+		bindPieceVolumeDefaults({ onlyUnbound: true })
+	})
 }

@@ -14,8 +14,11 @@ import {
 	MutationPartCopyResult,
 	MutationPartCloneFromSegmentToSegment,
 	TypeManifestEntity,
-	type DefaultPieceTemplate
+	type DefaultPieceTemplate,
+	type TypeManifest
 } from '../interfaces'
+import { needsVolumeOverrides } from '../pieceVolumeDefaults'
+import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
 import {
 	findTypeManifest,
@@ -281,6 +284,42 @@ export const mutations = {
 		if (!payload.rundownId || !payload.segmentId)
 			return { error: new Error('Missing rundown or segment id') }
 
+		// Resolve preset pieces and check the site volume overrides are readable before any write,
+		// so a fault fails the create instead of leaving a partial part.
+		let presetTemplates: DefaultPieceTemplate[] | undefined
+		let pieceManifestList: TypeManifest[] = []
+		if (payload.fromPreset) {
+			presetTemplates =
+				payload.presetPieces !== undefined ?
+					payload.presetPieces
+				:	findTypeManifest(partTypeManifestList, document.partType as string)?.defaultPieces
+			if (presetTemplates?.length) {
+				const { result: pieceTypeManifests, error: pieceManifestError } =
+					await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
+				if (pieceManifestError) return { error: pieceManifestError }
+				pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
+				// An empty pieceType is fine: piece create resolves it to the default type.
+				const unknown = presetTemplates.find(
+					(t) => !t.optional && t.pieceType && !findTypeManifest(pieceManifestList, t.pieceType)
+				)
+				if (unknown) return { error: new Error(`Invalid piece type: ${unknown.pieceType}`) }
+				try {
+					if (
+						presetTemplates.some(
+							(t) =>
+								!t.optional &&
+								needsVolumeOverrides(findTypeManifest(pieceManifestList, t.pieceType), t.payload)
+						)
+					) {
+						readPieceVolumeDefaults()
+					}
+				} catch (e) {
+					console.error(e)
+					return { error: e as Error }
+				}
+			}
+		}
+
 		try {
 			const stmt = db.prepare(`
 				INSERT INTO parts (id,playlistId,rundownId,segmentId,document)
@@ -300,28 +339,14 @@ export const mutations = {
 			if (readError || !part) return { error: readError ?? new Error('Failed to read part') }
 
 			if (payload.fromPreset) {
-				const templates =
-					payload.presetPieces !== undefined ?
-						payload.presetPieces
-					:	findTypeManifest(partTypeManifestList, part.partType)?.defaultPieces
+				const templates = presetTemplates
 
 				if (templates?.length) {
-					const { result: pieceTypeManifests } = await typeManifestMutations.read({
-						entityType: TypeManifestEntity.Piece
-					})
-					const pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
-
 					for (const template of templates) {
 						if (template.optional) continue
 
 						const pieceManifest = findTypeManifest(pieceManifestList, template.pieceType)
 						const resolvedPieceType = pieceManifest?.id ?? template.pieceType
-						const payloadFromDefaults: Record<string, string | number | boolean> = {}
-						for (const field of pieceManifest?.payload ?? []) {
-							if (field.default !== undefined) {
-								payloadFromDefaults[field.id] = field.default
-							}
-						}
 
 						const { result: createdPiece, error: pieceError } = await piecesMutations.create({
 							playlistId: part.playlistId,
@@ -330,12 +355,22 @@ export const mutations = {
 							partId: part.id,
 							name: template.name ?? pieceNameFromManifest(pieceManifest, 'New piece'),
 							pieceType: resolvedPieceType,
-							payload: { ...payloadFromDefaults, ...(template.payload ?? {}) },
+							// Only the template's own values: piece create derives the defaults itself.
+							payload: { ...(template.payload ?? {}) },
 							start: 0
 						})
 						if (pieceError || !createdPiece) {
+							// Don't leave a half-built preset: remove the part and the pieces made so far.
+							const { error: cleanupError } = await this.delete({ id: part.id })
+							// An overlapping projection may already have published it; let recovery reconcile Core.
+							markSegmentStale(part.rundownId, part.segmentId)
+							const error =
+								pieceError ?? new Error(`Failed to materialize preset piece: ${template.pieceType}`)
+							if (!cleanupError) return { error }
 							return {
-								error: pieceError ?? new Error(`Failed to materialize preset piece: ${template.pieceType}`)
+								error: new Error(
+									`${error.message}. The incomplete part could not be removed (${cleanupError.message}); delete it before retrying.`
+								)
 							}
 						}
 					}
@@ -904,7 +939,12 @@ export function registerPartsHandlers(socket: Socket, io: Server) {
 							pieces: piecesResult.result
 						})
 					}
-					callback(result || error)
+					// Same contract as copy and move: a raw Error JSON-serializes to `{}`.
+					callback(
+						result ?? {
+							error: error instanceof Error ? error.message : String(error ?? 'Part create failed')
+						}
+					)
 				}
 				break
 			case IpcOperationType.Copy:

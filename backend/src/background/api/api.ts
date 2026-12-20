@@ -31,6 +31,15 @@ import type {
 	SegmentsUpdateEvent
 } from '../interfaces'
 
+/** Wire-visible ack for settings reset/reload: an Error does not survive socket.io serialization. */
+export type SettingsAck =
+	| {
+			ok: true
+			usedStartupSnapshot?: boolean
+			/** Committed, but a follow-up read failed. */ warning?: string
+	  }
+	| { ok: false; error: string }
+
 export interface BackendApi {
 	// TODO: this should be replaced with a browser side api
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -41,15 +50,23 @@ export interface BackendApi {
 	onCoreConnectionInfo: (callback: (newInfo: CoreConnectionInfo) => void) => void
 	getCoreConnectionInfo: () => Promise<CoreConnectionInfo>
 
-	resetSettings: () => Promise<void>
-	reloadTypeManifests: (options?: { removeOrphans?: boolean }) => Promise<ApplicationSettings>
+	resetSettings: () => Promise<SettingsAck>
+	reloadTypeManifests: (options?: { removeOrphans?: boolean }) => Promise<SettingsAck>
 	getSettings: () => Promise<ApplicationSettings>
 	updateSettings: (settings: ApplicationSettings) => Promise<ApplicationSettings>
 
 	getTypeManifests: () => Promise<TypeManifest[]>
 	addNewTypeManifest: (manifest: TypeManifest) => Promise<TypeManifest>
-	updateTypeManifest: (id: string, manifest: TypeManifest) => Promise<TypeManifest>
-	removeTypeManifest: (id: string, entityType: TypeManifest['entityType']) => Promise<void>
+	updateTypeManifest: (
+		id: string,
+		manifest: TypeManifest,
+		expectedRevision?: string
+	) => Promise<TypeManifest>
+	removeTypeManifest: (
+		id: string,
+		entityType: TypeManifest['entityType'],
+		expectedRevision?: string
+	) => Promise<void>
 	removeTypeManifestsByEntityType: (entityType: TypeManifest['entityType']) => Promise<void>
 
 	getPlaylists: () => Promise<Playlist[]>
