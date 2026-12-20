@@ -49,6 +49,11 @@ export default defineConfig({
 				target: 'http://127.0.0.1:3010',
 				changeOrigin: true
 			},
+			// Licensed brand fonts, served by the backend from the install (never bundled)
+			'/brand-fonts': {
+				target: 'http://127.0.0.1:3010',
+				changeOrigin: true
+			},
 			'/events': {
 				target: 'http://127.0.0.1:3010',
 				changeOrigin: true
