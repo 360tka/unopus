@@ -214,6 +214,39 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 			assert.equal(unreadable.error?.message, 'manifests down')
 			assert.equal(partCount(), 0)
 
+			const unknown = await partsMutations.create({
+				...(presetPart as object),
+				presetPieces: [{ pieceType: PIECE_TYPE }, { pieceType: 'vol-test-missing' }]
+			} as never)
+			assert.match(String(unknown.error?.message), /vol-test-missing/)
+			assert.equal(partCount(), 0)
+
+			const untyped = await partsMutations.create({
+				...(presetPart as object),
+				presetPieces: [{ pieceType: '' }]
+			} as never)
+			assert.equal(untyped.error, undefined, 'an empty piece type still means the default type')
+			await partsMutations.delete({ id: 'vol-test-preset-part' })
+
+			// A piece failing after the part and an earlier piece were saved removes both.
+			const realCreate = piecesMutations.create
+			let creates = 0
+			const failSecond = mock.method(piecesMutations, 'create', async (p: never) =>
+				++creates === 2 ? { error: new Error('settings down') } : realCreate.call(piecesMutations, p)
+			)
+			const partial = await partsMutations.create({
+				...(presetPart as object),
+				presetPieces: [{ pieceType: PIECE_TYPE }, { pieceType: PIECE_TYPE }]
+			} as never)
+			failSecond.mock.restore()
+			assert.equal(creates, 2)
+			assert.equal(partial.error?.message, 'settings down')
+			assert.equal(partCount(), 0)
+			const orphans = db
+				.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = 'vol-test-preset-part'`)
+				.get() as { n: number }
+			assert.equal(orphans.n, 0)
+
 			const created = mock.method(piecesMutations, 'create')
 			const ok = await partsMutations.create(presetPart)
 			const passed = created.mock.calls[0].arguments[0] as { payload?: unknown }

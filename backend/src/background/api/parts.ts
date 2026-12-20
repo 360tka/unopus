@@ -298,6 +298,11 @@ export const mutations = {
 					await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
 				if (pieceManifestError) return { error: pieceManifestError }
 				pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
+				// An empty pieceType is fine: piece create resolves it to the default type.
+				const unknown = presetTemplates.find(
+					(t) => !t.optional && t.pieceType && !findTypeManifest(pieceManifestList, t.pieceType)
+				)
+				if (unknown) return { error: new Error(`Invalid piece type: ${unknown.pieceType}`) }
 				try {
 					if (
 						presetTemplates.some(
@@ -355,6 +360,10 @@ export const mutations = {
 							start: 0
 						})
 						if (pieceError || !createdPiece) {
+							// Don't leave a half-built preset: remove the part and the pieces made so far.
+							await this.delete({ id: part.id })
+							// An overlapping projection may already have published it; let recovery reconcile Core.
+							markSegmentStale(part.rundownId, part.segmentId)
 							return {
 								error: pieceError ?? new Error(`Failed to materialize preset piece: ${template.pieceType}`)
 							}
