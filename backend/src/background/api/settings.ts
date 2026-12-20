@@ -25,7 +25,12 @@ import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
 import { liveSocketRole } from '../auth/authStore'
-import { bindPieceVolumeDefaults, readPieceManifestInstances } from '../pieceVolumeDefaultsStore'
+import {
+	bindPieceVolumeDefaults,
+	dropInertPieceVolumeDefaults,
+	readPieceManifestInstances,
+	readPieceVolumeDefaults
+} from '../pieceVolumeDefaultsStore'
 import { isValidHttpUrl, isValidPreviewBaseUrl, normalizeBaseUrl } from '../settingsResolver'
 import {
 	DEFAULT_DAILY_CLONE_TIMEZONE,
@@ -361,17 +366,22 @@ export const mutations = {
 			// A stale form can resubmit overrides for a Piece type that was deleted, or deleted and
 			// recreated under the same id (a different instance). Keep only entries bound to the
 			// CURRENT instance of a current Piece manifest; an unbound entry (legacy bare number) is
-			// bound to it. The manifest read and the write share one transaction, and a read failure
-			// throws, failing the save (never wipes the map).
+			// bound to it. A stale entry is ignored, so it leaves the current instance's stored override
+			// as is; only an id absent from the submitted map is a removal. The manifest read and the
+			// write share one transaction, and a read failure throws, failing the save (never wipes the map).
 			inTransaction(() => {
 				const params = [JSON.stringify(patch)]
 				if (hasVolumeDefaults) {
 					const instances = readPieceManifestInstances()
+					const stored = readPieceVolumeDefaults()
 					const kept: Record<string, PieceVolumeOverride> = {}
 					for (const [id, entry] of Object.entries(update.pieceVolumeDefaults ?? {})) {
 						if (!instances.has(id)) continue
 						const current = instances.get(id)
-						if (entry.instanceId !== undefined && entry.instanceId !== current) continue
+						if (entry.instanceId !== undefined && entry.instanceId !== current) {
+							if (stored[id] && stored[id].instanceId === current) kept[id] = stored[id]
+							continue
+						}
 						kept[id] = current
 							? { volume: entry.volume, instanceId: current }
 							: { volume: entry.volume }
@@ -611,7 +621,8 @@ function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): vo
 }
 
 /**
- * Reset type manifests to the current asset files in ONE transaction: delete, reseed (every type is
+ * Reset type manifests to the current asset files in ONE transaction: drop overrides that were
+ * already inert (so rebinding can't revive them), delete, reseed (every type is
  * a NEW instance), then rebind the overrides of Piece ids that exist again (others are dropped). Any
  * failure rolls everything back. The assets are read once, up front, and that snapshot drives the
  * reseed.
@@ -628,6 +639,7 @@ function resetTypeManifestsToDefaults(): boolean {
 		usedStartupSnapshot = true
 	}
 	inTransaction(() => {
+		dropInertPieceVolumeDefaults()
 		db.prepare(`DELETE FROM typeManifests`).run()
 		seedDefaultTypeManifests(assetManifests)
 		bindPieceVolumeDefaults()

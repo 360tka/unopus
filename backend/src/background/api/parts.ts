@@ -15,10 +15,9 @@ import {
 	MutationPartCloneFromSegmentToSegment,
 	TypeManifestEntity,
 	type DefaultPieceTemplate,
-	type TypeManifest,
-	type PieceVolumeOverride
+	type TypeManifest
 } from '../interfaces'
-import { needsVolumeOverrides, payloadDefaultsForManifest } from '../pieceVolumeDefaults'
+import { needsVolumeOverrides } from '../pieceVolumeDefaults'
 import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { mutations as typeManifestMutations, resolveManifestId } from './typeManifests'
 import {
@@ -285,20 +284,19 @@ export const mutations = {
 		if (!payload.rundownId || !payload.segmentId)
 			return { error: new Error('Missing rundown or segment id') }
 
-		// Resolve preset pieces + site volume overrides before any write, so a Settings
-		// fault fails the create instead of leaving a partial part.
+		// Resolve preset pieces and check the site volume overrides are readable before any write,
+		// so a fault fails the create instead of leaving a partial part.
 		let presetTemplates: DefaultPieceTemplate[] | undefined
 		let pieceManifestList: TypeManifest[] = []
-		let volumeOverrides: Record<string, PieceVolumeOverride> | undefined
 		if (payload.fromPreset) {
 			presetTemplates =
 				payload.presetPieces !== undefined ?
 					payload.presetPieces
 				:	findTypeManifest(partTypeManifestList, document.partType as string)?.defaultPieces
 			if (presetTemplates?.length) {
-				const { result: pieceTypeManifests } = await typeManifestMutations.read({
-					entityType: TypeManifestEntity.Piece
-				})
+				const { result: pieceTypeManifests, error: pieceManifestError } =
+					await typeManifestMutations.read({ entityType: TypeManifestEntity.Piece })
+				if (pieceManifestError) return { error: pieceManifestError }
 				pieceManifestList = Array.isArray(pieceTypeManifests) ? pieceTypeManifests : []
 				try {
 					if (
@@ -308,7 +306,7 @@ export const mutations = {
 								needsVolumeOverrides(findTypeManifest(pieceManifestList, t.pieceType), t.payload)
 						)
 					) {
-						volumeOverrides = readPieceVolumeDefaults()
+						readPieceVolumeDefaults()
 					}
 				} catch (e) {
 					console.error(e)
@@ -344,7 +342,6 @@ export const mutations = {
 
 						const pieceManifest = findTypeManifest(pieceManifestList, template.pieceType)
 						const resolvedPieceType = pieceManifest?.id ?? template.pieceType
-						const payloadFromDefaults = payloadDefaultsForManifest(pieceManifest, volumeOverrides)
 
 						const { result: createdPiece, error: pieceError } = await piecesMutations.create({
 							playlistId: part.playlistId,
@@ -353,7 +350,8 @@ export const mutations = {
 							partId: part.id,
 							name: template.name ?? pieceNameFromManifest(pieceManifest, 'New piece'),
 							pieceType: resolvedPieceType,
-							payload: { ...payloadFromDefaults, ...(template.payload ?? {}) },
+							// Only the template's own values: piece create derives the defaults itself.
+							payload: { ...(template.payload ?? {}) },
 							start: 0
 						})
 						if (pieceError || !createdPiece) {

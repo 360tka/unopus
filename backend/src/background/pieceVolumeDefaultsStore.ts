@@ -39,10 +39,14 @@ function writePieceVolumeDefaults(next: Record<string, PieceVolumeOverride>): vo
 	).run(JSON.stringify(next))
 }
 
-/** Drop overrides whose id is not in `keepIds`. */
-export function retainPieceVolumeDefaults(keepIds: ReadonlySet<string>): void {
-	const stale = Object.keys(readPieceVolumeDefaults()).filter((id) => !keepIds.has(id))
-	if (stale.length) dropPieceVolumeDefaults(stale)
+/** Drop overrides bound to an instance other than the current Piece manifest of their id. */
+export function dropInertPieceVolumeDefaults(): void {
+	const instances = readPieceManifestInstances()
+	dropPieceVolumeDefaults(
+		Object.entries(readPieceVolumeDefaults())
+			.filter(([id, o]) => o.instanceId !== undefined && o.instanceId !== instances.get(id))
+			.map(([id]) => id)
+	)
 }
 
 /**
@@ -76,9 +80,4 @@ export function readPieceManifestInstances(): Map<string, string | undefined> {
 		)
 		.all() as Array<{ id: string; instanceId: string | null }>
 	return new Map(rows.map((r) => [r.id, r.instanceId ?? undefined]))
-}
-
-/** Ids of the current Piece type manifests. */
-export function readPieceManifestIds(): Set<string> {
-	return new Set(readPieceManifestInstances().keys())
 }

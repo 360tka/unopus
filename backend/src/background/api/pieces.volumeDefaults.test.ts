@@ -203,13 +203,31 @@ describe('piece creation fails closed when site defaults are unreadable', () => 
 			assert.equal(partCount(), 0)
 
 			db.prepare(`DELETE FROM settings WHERE id = 'settings'`).run()
+			const realRead = typeManifestMutations.read
+			const read = mock.method(typeManifestMutations, 'read', async (p: never) =>
+				(p as { entityType?: string }).entityType === TypeManifestEntity.Piece
+					? { error: new Error('manifests down') }
+					: realRead.call(typeManifestMutations, p)
+			)
+			const unreadable = await partsMutations.create(presetPart)
+			read.mock.restore()
+			assert.equal(unreadable.error?.message, 'manifests down')
+			assert.equal(partCount(), 0)
+
+			const created = mock.method(piecesMutations, 'create')
 			const ok = await partsMutations.create(presetPart)
+			const passed = created.mock.calls[0].arguments[0] as { payload?: unknown }
+			created.mock.restore()
+			assert.deepEqual(passed.payload, {}, 'derived defaults are not passed as caller values')
 			assert.equal(ok.error, undefined)
 			assert.equal(partCount(), 1)
 			const n = db
-				.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE partId = 'vol-test-preset-part'`)
-				.get() as { n: number }
+				.prepare(
+					`SELECT COUNT(*) AS n, json_extract(document, '$.payload.volume') AS volume FROM pieces WHERE partId = 'vol-test-preset-part'`
+				)
+				.get() as { n: number; volume: number }
 			assert.equal(n.n, 1)
+			assert.equal(n.volume, 0.7)
 		} finally {
 			mute.mock.restore()
 			db.prepare(`DELETE FROM pieces WHERE partId = 'vol-test-preset-part'`).run()
@@ -461,6 +479,15 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 			else process.env.SOFIE_MEGAREPO_ASSETS = prev
 			rmSync(dir, { recursive: true, force: true })
 		}
+	})
+
+	it('does not revive an override that was already bound to another instance', async () => {
+		db.prepare(
+			`UPDATE settings SET document = json_set(document, '$.pieceVolumeDefaults', json(?)) WHERE id = 'settings'`
+		).run(JSON.stringify({ [bundledId]: { volume: 0.25, instanceId: 'other' } }))
+		const { error } = await settingsMutations.reset()
+		assert.equal(error, undefined)
+		assert.deepEqual(await stored(), {})
 	})
 
 	it('falls back to the startup snapshot when the live asset files are malformed', async () => {
@@ -853,6 +880,20 @@ describe('manifest instance identity', () => {
 		})
 		assert.equal(res.error, undefined)
 		assert.deepEqual(res.result?.pieceVolumeDefaults, {})
+	})
+
+	it('a stale settings save leaves the recreated type\'s own override in place', async () => {
+		const old = await load()
+		const fresh = await recreate()
+		await settingsMutations.create({})
+		const current = { [PIECE_TYPE]: { volume: 0.5, instanceId: fresh.instanceId } }
+		await settingsMutations.update({ pieceVolumeDefaults: current })
+		const res = await settingsMutations.update({
+			pieceVolumeDefaults: { [PIECE_TYPE]: { volume: 0.2, instanceId: old.instanceId } }
+		})
+		assert.deepEqual(res.result?.pieceVolumeDefaults, current)
+		const cleared = await settingsMutations.update({ pieceVolumeDefaults: {} })
+		assert.deepEqual(cleared.result?.pieceVolumeDefaults, {}, 'an absent id is still a removal')
 	})
 
 	it('an override applies only to the matching instance, and is bound on save', async () => {

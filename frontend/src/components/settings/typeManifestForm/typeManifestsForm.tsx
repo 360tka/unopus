@@ -66,7 +66,11 @@ export function TypeManifestsForm({
 				const existing = typeManifests.find((m) => m.id === t.id)
 				if (existing) {
 					await dispatch(
-						updateTypeManifest({ originalId: existing.id, typeManifest: t })
+						updateTypeManifest({
+							originalId: existing.id,
+							typeManifest: t,
+							expectedRevision: existing.revision
+						})
 					).unwrap()
 				} else {
 					await dispatch(importTypeManifest({ typeManifest: t })).unwrap()
