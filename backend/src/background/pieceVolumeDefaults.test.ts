@@ -35,7 +35,14 @@ describe('normalizePieceVolumeDefaults', () => {
 				f: null,
 				' ': 0.3
 			}),
-			{ a: 0.5, b: 1, c: 0 }
+			{ a: { volume: 0.5 }, b: { volume: 1 }, c: { volume: 0 } }
+		)
+		assert.deepEqual(
+			normalizePieceVolumeDefaults({
+				a: { volume: 3, instanceId: 'i1' },
+				b: { volume: 0.2, instanceId: '' }
+			}),
+			{ a: { volume: 1, instanceId: 'i1' }, b: { volume: 0.2 } }
 		)
 	})
 	it('returns an empty map for non-objects', () => {
@@ -45,17 +52,43 @@ describe('normalizePieceVolumeDefaults', () => {
 	})
 })
 
+describe('overrides are bound to the manifest instance', () => {
+	const bound = { instanceId: 'inst-1' } as unknown as TypeManifest
+	const manifest = { ...clip, ...bound } as TypeManifest
+	it('applies a bound override only to the matching instance', () => {
+		assert.equal(
+			effectiveVolumeDefault(manifest, { 'ilu-zaver': { volume: 0.4, instanceId: 'inst-1' } }),
+			0.4
+		)
+		assert.equal(
+			effectiveVolumeDefault(manifest, { 'ilu-zaver': { volume: 0.4, instanceId: 'inst-0' } }),
+			0.1
+		)
+		assert.equal(
+			effectiveVolumeDefault(clip, { 'ilu-zaver': { volume: 0.4, instanceId: 'inst-1' } }),
+			0.1
+		)
+	})
+	it('applies an unbound (legacy) override to any instance', () => {
+		assert.equal(effectiveVolumeDefault(manifest, { 'ilu-zaver': { volume: 0.4 } }), 0.4)
+	})
+})
+
 describe('effective volume default', () => {
 	it('prefers the site override, then the manifest default, then 1', () => {
-		assert.equal(effectiveVolumeDefault(clip, { 'ilu-zaver': 0.4 }), 0.4)
+		assert.equal(effectiveVolumeDefault(clip, { 'ilu-zaver': { volume: 0.4 } }), 0.4)
 		assert.equal(effectiveVolumeDefault(clip, {}), 0.1)
 		assert.equal(effectiveVolumeDefault(noDefault, {}), 1)
-		assert.equal(effectiveVolumeDefault(clip, { 'ilu-zaver': 0 }), 0)
+		assert.equal(effectiveVolumeDefault(clip, { 'ilu-zaver': { volume: 0 } }), 0)
 	})
 	it('applies to payload defaults without touching other fields', () => {
-		assert.deepEqual(payloadDefaultsForManifest(clip, { 'ilu-zaver': 0.4 }), { volume: 0.4 })
+		assert.deepEqual(payloadDefaultsForManifest(clip, { 'ilu-zaver': { volume: 0.4 } }), {
+			volume: 0.4
+		})
 		assert.deepEqual(payloadDefaultsForManifest(clip, undefined), { volume: 0.1 })
-		assert.deepEqual(payloadDefaultsForManifest(noVolume, { wipe: 0.4 }), { cutPoint: 300 })
+		assert.deepEqual(payloadDefaultsForManifest(noVolume, { wipe: { volume: 0.4 } }), {
+			cutPoint: 300
+		})
 		assert.deepEqual(payloadDefaultsForManifest(noDefault, {}), { volume: 1 })
 	})
 })

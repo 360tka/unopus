@@ -5,6 +5,7 @@ import {
 	MutationApplicationSettingsCreate,
 	MutationApplicationSettingsUpdate,
 	MutationTypeManifestCreate,
+	type PieceVolumeOverride,
 	TypeManifest,
 	TypeManifestEntity
 } from '../interfaces'
@@ -15,6 +16,7 @@ import {
 	updateTypeManifest,
 	deleteTypeManifest,
 	inTransaction,
+	assignMissingInstanceIds,
 	mutations as typeManifestMutations
 } from './typeManifests'
 import type { SettingsAck } from './api'
@@ -23,7 +25,7 @@ import { Server, Socket } from 'socket.io'
 import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
 import { liveSocketRole } from '../auth/authStore'
-import { readPieceManifestIds, retainPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
+import { bindPieceVolumeDefaults, readPieceManifestInstances } from '../pieceVolumeDefaultsStore'
 import { isValidHttpUrl, isValidPreviewBaseUrl, normalizeBaseUrl } from '../settingsResolver'
 import {
 	DEFAULT_DAILY_CLONE_TIMEZONE,
@@ -170,9 +172,12 @@ export const mutations = {
 	async create(
 		payload: MutationApplicationSettingsCreate
 	): Promise<{ result?: ApplicationSettings; error?: Error }> {
-		const { error: validationError, normalized } = await validateDailyTemplateSettings(payload, {
-			strictTemplateId: true
-		})
+		const { error: validationError, normalized } = await validateDailyTemplateSettings(
+			payload as ApplicationSettings,
+			{
+				strictTemplateId: true
+			}
+		)
 		if (validationError) {
 			return { error: validationError }
 		}
@@ -243,7 +248,7 @@ export const mutations = {
 		const { result: existing } = await this.readRaw()
 		const merged: ApplicationSettings = {
 			...(existing ?? {}),
-			...payload
+			...(payload as ApplicationSettings)
 		}
 
 		const explicitTemplateId = Object.prototype.hasOwnProperty.call(
@@ -261,7 +266,7 @@ export const mutations = {
 		const hasVolumeDefaults = Object.prototype.hasOwnProperty.call(payload, 'pieceVolumeDefaults')
 
 		const update: ApplicationSettings = {
-			...payload,
+			...(payload as ApplicationSettings),
 			scriptCps: normalized.scriptCps,
 			iluDurationMode: normalized.iluDurationMode,
 			showPartScriptExcerpt: normalized.showPartScriptExcerpt,
@@ -353,16 +358,24 @@ export const mutations = {
 				}
 			}
 
-			// A stale form can resubmit overrides whose Piece type was deleted meanwhile (which retired
-			// them); keep only ids that are current Piece manifests. The manifest read and the write
-			// share one transaction, and a read failure throws, failing the save (never wipes the map).
+			// A stale form can resubmit overrides for a Piece type that was deleted, or deleted and
+			// recreated under the same id (a different instance). Keep only entries bound to the
+			// CURRENT instance of a current Piece manifest; an unbound entry (legacy bare number) is
+			// bound to it. The manifest read and the write share one transaction, and a read failure
+			// throws, failing the save (never wipes the map).
 			inTransaction(() => {
 				const params = [JSON.stringify(patch)]
 				if (hasVolumeDefaults) {
-					const ids = readPieceManifestIds()
-					const kept = Object.fromEntries(
-						Object.entries(update.pieceVolumeDefaults ?? {}).filter(([id]) => ids.has(id))
-					)
+					const instances = readPieceManifestInstances()
+					const kept: Record<string, PieceVolumeOverride> = {}
+					for (const [id, entry] of Object.entries(update.pieceVolumeDefaults ?? {})) {
+						if (!instances.has(id)) continue
+						const current = instances.get(id)
+						if (entry.instanceId !== undefined && entry.instanceId !== current) continue
+						kept[id] = current
+							? { volume: entry.volume, instanceId: current }
+							: { volume: entry.volume }
+					}
 					params.push(JSON.stringify(kept))
 				}
 				stmt.run(...params)
@@ -412,11 +425,11 @@ export const mutations = {
 			return { error: e as Error }
 		}
 	},
-	async reset(): Promise<{
-		result?: ApplicationSettings
-		error?: Error
-		usedStartupSnapshot?: boolean
-	}> {
+	/**
+	 * Reset type manifests. The transaction outcome (`error`) is separate from the post-commit settings
+	 * read: if the reset committed but the read fails, `warning` is set and `error` is not.
+	 */
+	async reset(): Promise<ManifestWriteOutcome> {
 		let usedStartupSnapshot: boolean
 		try {
 			usedStartupSnapshot = resetTypeManifestsToDefaults()
@@ -424,19 +437,34 @@ export const mutations = {
 			console.error(e)
 			return { error: e as Error }
 		}
-		return { ...(await this.read()), usedStartupSnapshot }
+		return { ...(await this.readAfterCommit()), usedStartupSnapshot }
 	},
 	async reloadManifestsFromAssets(
 		options?: ReloadTypeManifestsOptions
-	): Promise<{ result?: ApplicationSettings; error?: Error }> {
+	): Promise<ManifestWriteOutcome> {
 		try {
 			upsertTypeManifestsFromAssets(options)
 		} catch (e) {
 			console.error(e)
 			return { error: e as Error }
 		}
-		return await this.read()
+		return this.readAfterCommit()
+	},
+	async readAfterCommit(): Promise<{ result?: ApplicationSettings; warning?: string }> {
+		const { result, error } = await this.read()
+		return error
+			? { warning: `Changes were saved, but settings could not be re-read: ${error.message}` }
+			: { result }
 	}
+}
+
+export interface ManifestWriteOutcome {
+	/** Set only when the manifest transaction failed (and rolled back). */
+	error?: Error
+	result?: ApplicationSettings
+	/** The transaction committed but a later read failed. */
+	warning?: string
+	usedStartupSnapshot?: boolean
 }
 
 export interface ReloadTypeManifestsOptions {
@@ -444,15 +472,13 @@ export interface ReloadTypeManifestsOptions {
 	removeOrphans?: boolean
 }
 
-function ackOf({
-	error,
-	usedStartupSnapshot
-}: {
-	error?: Error
-	usedStartupSnapshot?: boolean
-}): SettingsAck {
+function ackOf({ error, usedStartupSnapshot, warning }: ManifestWriteOutcome): SettingsAck {
 	if (error) return { ok: false, error: error.message || 'Unknown error' }
-	return usedStartupSnapshot ? { ok: true, usedStartupSnapshot: true } : { ok: true }
+	return {
+		ok: true,
+		...(usedStartupSnapshot ? { usedStartupSnapshot: true } : {}),
+		...(warning ? { warning } : {})
+	}
 }
 
 /**
@@ -585,9 +611,10 @@ function upsertTypeManifestsFromAssets(options?: ReloadTypeManifestsOptions): vo
 }
 
 /**
- * Reset type manifests to the current asset files in ONE transaction: delete, retire overrides for
- * Piece ids the reseed will not recreate, and reseed. Any failure rolls everything back. The assets
- * are read once, up front, and that snapshot drives both the keep-set and the reseed.
+ * Reset type manifests to the current asset files in ONE transaction: delete, reseed (every type is
+ * a NEW instance), then rebind the overrides of Piece ids that exist again (others are dropped). Any
+ * failure rolls everything back. The assets are read once, up front, and that snapshot drives the
+ * reseed.
  */
 function resetTypeManifestsToDefaults(): boolean {
 	let assetManifests: TypeManifest[]
@@ -595,18 +622,15 @@ function resetTypeManifestsToDefaults(): boolean {
 	try {
 		assetManifests = loadTypeManifestsFromAssets()
 	} catch (e) {
-		// Live files unreadable/malformed: use the boot snapshot for BOTH keep-set and reseed.
+		// Live files unreadable/malformed: use the boot snapshot instead.
 		console.warn('Reset: asset files unreadable, using the startup snapshot instead:', e)
 		assetManifests = TYPE_MANIFESTS
 		usedStartupSnapshot = true
 	}
-	const keepPieceIds = new Set(
-		assetManifests.filter((m) => m.entityType === TypeManifestEntity.Piece).map((m) => m.id)
-	)
 	inTransaction(() => {
 		db.prepare(`DELETE FROM typeManifests`).run()
-		retainPieceVolumeDefaults(keepPieceIds)
 		seedDefaultTypeManifests(assetManifests)
+		bindPieceVolumeDefaults()
 	})
 	return usedStartupSnapshot
 }
@@ -619,6 +643,13 @@ export async function initializeDefaults() {
 	if (!settings) {
 		await mutations.create(DEFAULT_SETTINGS)
 	}
+
+	// Idempotent upgrade: instance ids for pre-instance rows, then bind legacy bare-number overrides
+	// to the instance of their (current) Piece type; overrides with no Piece type are dropped.
+	inTransaction(() => {
+		assignMissingInstanceIds()
+		bindPieceVolumeDefaults({ onlyUnbound: true })
+	})
 
 	const { result: existingManifests } = await typeManifestMutations.read({})
 	if (Array.isArray(existingManifests) && existingManifests.length > 0) {

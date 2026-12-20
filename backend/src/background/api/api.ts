@@ -32,7 +32,13 @@ import type {
 } from '../interfaces'
 
 /** Wire-visible ack for settings reset/reload: an Error does not survive socket.io serialization. */
-export type SettingsAck = { ok: true; usedStartupSnapshot?: boolean } | { ok: false; error: string }
+export type SettingsAck =
+	| {
+			ok: true
+			usedStartupSnapshot?: boolean
+			/** Committed, but a follow-up read failed. */ warning?: string
+	  }
+	| { ok: false; error: string }
 
 export interface BackendApi {
 	// TODO: this should be replaced with a browser side api
@@ -51,7 +57,11 @@ export interface BackendApi {
 
 	getTypeManifests: () => Promise<TypeManifest[]>
 	addNewTypeManifest: (manifest: TypeManifest) => Promise<TypeManifest>
-	updateTypeManifest: (id: string, manifest: TypeManifest) => Promise<TypeManifest>
+	updateTypeManifest: (
+		id: string,
+		manifest: TypeManifest,
+		expectedRevision?: string
+	) => Promise<TypeManifest>
 	removeTypeManifest: (
 		id: string,
 		entityType: TypeManifest['entityType'],

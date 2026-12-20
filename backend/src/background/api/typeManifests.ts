@@ -40,11 +40,40 @@ export function inTransaction(fn: () => void): void {
 	}
 }
 
+/** Stable `code` of the error thrown when a write names a manifest revision that is no longer current. */
+export const STALE_MANIFEST_CODE = 'STALE_MANIFEST'
+
+export class StaleManifestError extends Error {
+	readonly code = STALE_MANIFEST_CODE
+	constructor(id: string, entityType: string) {
+		super(`TypeManifest ${id} (${entityType}) changed since it was loaded; reload and retry`)
+	}
+}
+
+/** Throw unless the stored row still has the `expectedRevision` the caller loaded. Returns the stored document. */
+function assertManifestRevision(
+	id: string,
+	entityType: string,
+	expectedRevision: string | undefined,
+	required: boolean
+): string | undefined {
+	const row = db
+		.prepare(`SELECT document FROM typeManifests WHERE id = ? AND entityType = ?;`)
+		.get(id, entityType) as { document: string } | undefined
+	if (expectedRevision === undefined && !required) return row?.document
+	if (!row || manifestRevision(row.document) !== expectedRevision) {
+		throw new StaleManifestError(id, entityType)
+	}
+	return row.document
+}
+
 /** Synchronous insert (no transaction of its own) so callers can seed inside one `inTransaction`. */
 export function insertTypeManifest(payload: MutationTypeManifestCreate): string {
 	const id = payload.id || uuid()
 	const document: Partial<MutationTypeManifestCreate> = { ...payload, id }
 	delete document.revision
+	// Server-owned: every newly inserted row is a new instance, whatever the client sent.
+	document.instanceId = uuid()
 	const result = db
 		.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, json(?), ?);`)
 		.run(id, JSON.stringify(document), payload.entityType)
@@ -62,11 +91,21 @@ export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
 } {
 	const update = { ...payload.update }
 	delete update.revision
+	delete update.instanceId
 	const currentEntityType = payload.entityType ?? update.entityType
 	if (!currentEntityType) throw new Error('Missing entityType for typeManifest update')
 	const nextId = update.id ?? payload.id
 	if (!nextId) throw new Error('TypeManifest id must not be empty')
 	const nextEntityType = update.entityType ?? currentEntityType
+	// The row's instance survives edits and renames; only a delete + create makes a new one.
+	const storedText = assertManifestRevision(
+		payload.id,
+		currentEntityType,
+		payload.expectedRevision,
+		false
+	)
+	if (storedText === undefined) throw new Error('No rows were updated')
+	const instanceId = (JSON.parse(storedText) as { instanceId?: string }).instanceId ?? uuid()
 	// Full replace (not json_patch) so removed fields / payload entries actually disappear.
 	const document: TypeManifest = {
 		...(update as TypeManifest),
@@ -75,7 +114,8 @@ export function updateTypeManifest(payload: MutationTypeManifestUpdate): {
 		name: update.name ?? '',
 		shortName: update.shortName ?? '',
 		colour: update.colour ?? '#000000',
-		payload: update.payload ?? []
+		payload: update.payload ?? [],
+		instanceId
 	}
 	const result = db
 		.prepare(
@@ -100,16 +140,7 @@ export function deleteTypeManifest(
 	payload: MutationTypeManifestDelete,
 	options?: { keepVolumeDefaults?: boolean }
 ): void {
-	if (payload.expectedRevision !== undefined) {
-		const row = db
-			.prepare(`SELECT document FROM typeManifests WHERE id = ? AND entityType = ?;`)
-			.get(payload.id, payload.entityType) as { document: string } | undefined
-		if (!row || manifestRevision(row.document) !== payload.expectedRevision) {
-			throw new Error(
-				`TypeManifest ${payload.id} (${payload.entityType}) changed since it was loaded; reload and retry`
-			)
-		}
-	}
+	assertManifestRevision(payload.id, payload.entityType, payload.expectedRevision, false)
 	db.prepare(`DELETE FROM typeManifests WHERE id = ? AND entityType = ?;`).run(
 		payload.id,
 		payload.entityType
@@ -122,6 +153,29 @@ export function deleteTypeManifest(
 /** Stable identity of a stored manifest document (hash of the stored JSON text). */
 function manifestRevision(documentText: string): string {
 	return createHash('sha256').update(documentText).digest('hex').slice(0, 16)
+}
+
+/**
+ * Idempotent startup migration: give every pre-instance row an `instanceId`. (Existing rows keep
+ * their ids and documents otherwise; their `revision` changes once, which only matters to forms
+ * loaded before the upgrade.) Synchronous; call inside a transaction.
+ */
+export function assignMissingInstanceIds(): void {
+	const rows = db
+		.prepare(
+			`SELECT id, entityType FROM typeManifests WHERE json_extract(document, '$.instanceId') IS NULL`
+		)
+		.all() as Array<{ id: string; entityType: string }>
+	const stmt = db.prepare(
+		`UPDATE typeManifests SET document = json_set(document, '$.instanceId', ?) WHERE id = ? AND entityType = ?`
+	)
+	for (const row of rows) stmt.run(uuid(), row.id, row.entityType)
+}
+
+/** Errors do not survive socket.io serialization: send message + stable code as a plain object. */
+function wireError(error: Error): { message: string; code?: string } {
+	const code = (error as { code?: unknown }).code
+	return typeof code === 'string' ? { message: error.message, code } : { message: error.message }
 }
 
 function mapRow(document: DBTypeManifest): TypeManifest {
@@ -289,8 +343,13 @@ export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 				break
 			case IpcOperationType.Update:
 				{
+					// Updates must name the revision the operator loaded (see Delete below).
+					if (typeof payload?.expectedRevision !== 'string' || !payload.expectedRevision) {
+						callback(new Error('expectedRevision is required; reload the page and retry'))
+						break
+					}
 					const { result, error } = await mutations.update(payload)
-					callback(result || error)
+					callback(result || (error && wireError(error)))
 				}
 				break
 			case IpcOperationType.Delete:
@@ -302,7 +361,7 @@ export function registerTypeManifestsHandlers(socket: Socket, _io: Server) {
 						break
 					}
 					const { error } = await mutations.delete(payload)
-					callback(error || true)
+					callback(error ? wireError(error) : true)
 				}
 				break
 			case 'deleteByEntityType':

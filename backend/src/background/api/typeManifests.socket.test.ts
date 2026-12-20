@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it, mock } from 'node:test'
 import type { Server, Socket } from 'socket.io'
-import { IpcOperationType } from '../interfaces.js'
-import { registerTypeManifestsHandlers } from './typeManifests.js'
+import { db } from '../db.js'
+import { IpcOperationType, TypeManifestEntity } from '../interfaces.js'
+import { mutations, registerTypeManifestsHandlers } from './typeManifests.js'
 
 type Handler = (action: string, payload: unknown, cb: (r: unknown) => void) => Promise<void>
 
@@ -50,6 +51,43 @@ describe('typeManifests socket role guard', () => {
 			const res = await call('editor', IpcOperationType.Delete, payload)
 			assert.ok(res instanceof Error)
 			assert.match(res.message, /expectedRevision is required/)
+		}
+	})
+
+	it('requires expectedRevision on socket updates', async () => {
+		const res = await call('editor', IpcOperationType.Update, {
+			id: 'x',
+			entityType: 'piece',
+			update: {}
+		})
+		assert.ok(res instanceof Error)
+		assert.match(res.message, /expectedRevision is required/)
+	})
+
+	it('reports a stale revision as a wire-visible STALE_MANIFEST error', async () => {
+		const id = 'socket-stale-test'
+		await mutations.create({ id, entityType: TypeManifestEntity.Piece, name: 'n', payload: [] })
+		try {
+			const mute = mock.method(console, 'error', () => undefined)
+			const del = await call('editor', IpcOperationType.Delete, {
+				id,
+				entityType: 'piece',
+				expectedRevision: 'stale'
+			})
+			const upd = await call('editor', IpcOperationType.Update, {
+				id,
+				entityType: 'piece',
+				update: { id, name: 'x' },
+				expectedRevision: 'stale'
+			})
+			mute.mock.restore()
+			for (const res of [del, upd]) {
+				const wire = JSON.parse(JSON.stringify(res)) as { code?: string; message?: string }
+				assert.equal(wire.code, 'STALE_MANIFEST')
+				assert.match(String(wire.message), /changed since/)
+			}
+		} finally {
+			db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(id)
 		}
 	})
 })

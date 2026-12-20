@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { db } from '../db.js'
 import { ManifestFieldType, TypeManifestEntity, type TypeManifest } from '../interfaces.js'
-import { mutations as settingsMutations } from './settings.js'
+import { initializeDefaults, mutations as settingsMutations } from './settings.js'
 import {
 	mutations as typeManifestMutations,
 	registerTypeManifestsHandlers
@@ -28,6 +28,11 @@ const manifest = {
 	name: 'Vol test clip',
 	payload: [{ id: 'volume', label: 'Volume', type: ManifestFieldType.Number, default: 0.7 }]
 } as unknown as TypeManifest
+
+/** `{ id: volume }` view of an override map (ignores the instance binding). */
+function vols(raw: unknown): Record<string, number> {
+	return Object.fromEntries(Object.entries((raw ?? {}) as Record<string, { volume: number }>).map(([id, o]) => [id, o.volume]))
+}
 
 function cleanup(): void {
 	db.prepare(`DELETE FROM pieces WHERE partId = ?`).run(PART)
@@ -95,7 +100,7 @@ describe('piece creation uses site volume defaults', () => {
 	it('uses the site override, but a caller-provided volume still wins', async () => {
 		const created = await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
 		assert.equal(created.error, undefined)
-		assert.deepEqual(created.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 0.2 })
+		assert.deepEqual(vols(created.result?.pieceVolumeDefaults), { [PIECE_TYPE]: 0.2 })
 
 		assert.equal((await createPiece()).payload.volume, 0.2)
 		assert.equal((await createPiece({ volume: 0.9 })).payload.volume, 0.9)
@@ -105,7 +110,7 @@ describe('piece creation uses site volume defaults', () => {
 		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
 		const updated = await settingsMutations.update({ pieceVolumeDefaults: {} })
 		assert.equal(updated.error, undefined)
-		assert.deepEqual(updated.result?.pieceVolumeDefaults, {})
+		assert.deepEqual(vols(updated.result?.pieceVolumeDefaults), {})
 		assert.equal((await createPiece()).payload.volume, 0.7)
 	})
 })
@@ -226,11 +231,11 @@ describe('settings pieceVolumeDefaults persistence', () => {
 		let res = await settingsMutations.update({
 			pieceVolumeDefaults: { [PIECE_TYPE]: 5, ghost: 0.5, bad: 'x' as unknown as number }
 		})
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
+		assert.deepEqual(vols(res.result?.pieceVolumeDefaults), { [PIECE_TYPE]: 1 })
 
 		// An update that omits the key leaves it alone.
 		res = await settingsMutations.update({ coreUrl: '127.0.0.1' })
-		assert.deepEqual(res.result?.pieceVolumeDefaults, { [PIECE_TYPE]: 1 })
+		assert.deepEqual(vols(res.result?.pieceVolumeDefaults), { [PIECE_TYPE]: 1 })
 	})
 
 	it('replaces the whole map atomically: {a,b} then {c} is exactly {c}', async () => {
@@ -245,7 +250,7 @@ describe('settings pieceVolumeDefaults persistence', () => {
 				coreUrl: '127.0.0.1'
 			})
 			assert.equal(res.error, undefined)
-			assert.deepEqual(res.result?.pieceVolumeDefaults, { [c]: 0.3 })
+			assert.deepEqual(vols(res.result?.pieceVolumeDefaults), { [c]: 0.3 })
 			assert.equal(res.result?.coreUrl, '127.0.0.1')
 		} finally {
 			for (const id of ids) db.prepare(`DELETE FROM typeManifests WHERE id = ?`).run(id)
@@ -257,7 +262,7 @@ describe('settings pieceVolumeDefaults persistence', () => {
 		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Piece })
 		const res = await settingsMutations.update({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.2 } })
 		assert.equal(res.error, undefined)
-		assert.deepEqual(res.result?.pieceVolumeDefaults, {})
+		assert.deepEqual(vols(res.result?.pieceVolumeDefaults), {})
 	})
 
 	it('fails the save, keeping stored overrides, when the manifest read fails', async () => {
@@ -272,7 +277,7 @@ describe('settings pieceVolumeDefaults persistence', () => {
 		mock.restoreAll()
 		mute.mock.restore()
 		assert.ok(res.error)
-		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {
+		assert.deepEqual(vols((await settingsMutations.readRaw()).result?.pieceVolumeDefaults), {
 			[PIECE_TYPE]: 0.2
 		})
 	})
@@ -295,7 +300,7 @@ describe('site overrides are dropped when their piece type goes away', () => {
 						document: string
 					}
 				).document
-			) as { pieceVolumeDefaults: Record<string, number> }
+			) as { pieceVolumeDefaults: Record<string, { volume: number }> }
 		).pieceVolumeDefaults
 	beforeEach(async () => {
 		cleanup()
@@ -309,17 +314,17 @@ describe('site overrides are dropped when their piece type goes away', () => {
 
 	it('single delete removes only that type override', async () => {
 		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Piece })
-		assert.deepEqual(overrides(), { [OTHER]: 0.3, ghost: 0.4 })
+		assert.deepEqual(vols(overrides()), { [OTHER]: 0.3, ghost: 0.4 })
 	})
 
 	it('deleting a non-piece manifest with the same id keeps the override', async () => {
 		await typeManifestMutations.delete({ id: PIECE_TYPE, entityType: TypeManifestEntity.Part })
-		assert.deepEqual(overrides(), { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 })
+		assert.deepEqual(vols(overrides()), { [PIECE_TYPE]: 0.2, [OTHER]: 0.3, ghost: 0.4 })
 	})
 
 	it('delete-all of piece types clears the map', async () => {
 		await typeManifestMutations.deleteByEntityType(TypeManifestEntity.Piece)
-		assert.deepEqual(overrides(), {})
+		assert.deepEqual(vols(overrides()), {})
 	})
 
 	it('renaming a piece type drops the old id override', async () => {
@@ -330,7 +335,7 @@ describe('site overrides are dropped when their piece type goes away', () => {
 		} as never)
 		db.prepare(`DELETE FROM typeManifests WHERE id = 'vol-test-renamed'`).run()
 		assert.equal(error, undefined)
-		assert.deepEqual(overrides(), { [OTHER]: 0.3, ghost: 0.4 })
+		assert.deepEqual(vols(overrides()), { [OTHER]: 0.3, ghost: 0.4 })
 	})
 })
 
@@ -357,13 +362,13 @@ describe('manifest edits and resets keep overrides correctly', () => {
 			entityType: TypeManifestEntity.Piece,
 			update: { ...manifest, name: 'renamed only' }
 		} as never)
-		assert.deepEqual(await stored(), { [PIECE_TYPE]: 0.2 })
+		assert.deepEqual(vols(await stored()), { [PIECE_TYPE]: 0.2 })
 		await typeManifestMutations.update({
 			id: PIECE_TYPE,
 			entityType: TypeManifestEntity.Piece,
 			update: { ...manifest, entityType: TypeManifestEntity.Part }
 		} as never)
-		assert.deepEqual(await stored(), {})
+		assert.deepEqual(vols(await stored()), {})
 	})
 
 	it('reset keeps overrides for reseeded piece ids and drops ids that no longer exist', async () => {
@@ -376,7 +381,7 @@ describe('manifest edits and resets keep overrides correctly', () => {
 		try {
 			const { error } = await settingsMutations.reset()
 			assert.equal(error, undefined)
-			assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+			assert.deepEqual(vols(await stored()), { [bundledId]: 0.25 })
 		} finally {
 			db.prepare(`DELETE FROM typeManifests`).run()
 			for (const r of backup) {
@@ -432,7 +437,7 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 			db.prepare(`SELECT id, entityType FROM typeManifests ORDER BY id`).all(),
 			before
 		)
-		assert.deepEqual(await stored(), { [bundledId]: 0.25, [PIECE_TYPE]: 0.2 })
+		assert.deepEqual(vols(await stored()), { [bundledId]: 0.25, [PIECE_TYPE]: 0.2 })
 	})
 
 	it('keeps overrides for a piece id that exists only in the current asset files', async () => {
@@ -449,7 +454,7 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 			).run(JSON.stringify({ 'vol-test-new-builtin': 0.3, [PIECE_TYPE]: 0.2 }))
 			const { error } = await settingsMutations.reset()
 			assert.equal(error, undefined)
-			assert.deepEqual(await stored(), { 'vol-test-new-builtin': 0.3 })
+			assert.deepEqual(vols(await stored()), { 'vol-test-new-builtin': 0.3 })
 			assert.ok(db.prepare(`SELECT 1 FROM typeManifests WHERE id = 'vol-test-new-builtin'`).get())
 		} finally {
 			if (prev === undefined) delete process.env.SOFIE_MEGAREPO_ASSETS
@@ -470,7 +475,7 @@ describe('reset retires overrides atomically with the manifest deletion', () => 
 			const res = await settingsMutations.reset()
 			assert.equal(res.error, undefined)
 			assert.equal(res.usedStartupSnapshot, true)
-			assert.deepEqual(await stored(), { [bundledId]: 0.25 })
+			assert.deepEqual(vols(await stored()), { [bundledId]: 0.25 })
 			assert.ok(db.prepare(`SELECT 1 FROM typeManifests WHERE id = ?`).get(bundledId))
 		} finally {
 			mute.mock.restore()
@@ -542,7 +547,7 @@ describe('reload with orphan removal is atomic', () => {
 		assert.equal(error, undefined)
 		assert.notEqual(nameOf(bundledId), 'locally edited')
 		assert.equal(nameOf(PIECE_TYPE), undefined)
-		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {})
+		assert.deepEqual(vols((await settingsMutations.readRaw()).result?.pieceVolumeDefaults), {})
 	})
 })
 
@@ -645,7 +650,7 @@ describe('manifest delete is guarded by the reviewed revision', () => {
 		mute.mock.restore()
 		assert.match(String(error?.message), /changed since/)
 		assert.ok(present())
-		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, {
+		assert.deepEqual(vols((await settingsMutations.readRaw()).result?.pieceVolumeDefaults), {
 			[PIECE_TYPE]: 0.2
 		})
 	})
@@ -761,5 +766,171 @@ describe('copying pieces preserves an absent volume', () => {
 			{ preserveAbsentVolume: true }
 		)
 		assert.equal(src!.payload.volume, 0.7)
+	})
+})
+
+describe('manifest instance identity', () => {
+	beforeEach(async () => {
+		cleanup()
+		await typeManifestMutations.create(manifest)
+	})
+	afterEach(() => {
+		mock.restoreAll()
+		cleanup()
+	})
+	const key = { id: PIECE_TYPE, entityType: TypeManifestEntity.Piece }
+	const load = async () =>
+		(await typeManifestMutations.readOne(PIECE_TYPE, TypeManifestEntity.Piece)).result as TypeManifest
+	/** Delete and recreate the identical document: same id, same content, new instance. */
+	const recreate = async () => {
+		await typeManifestMutations.delete(key)
+		await typeManifestMutations.create(manifest)
+		return load()
+	}
+
+	it('assigns a server-owned instanceId on create, ignoring a client-supplied one', async () => {
+		const first = await load()
+		assert.ok(first.instanceId)
+		await typeManifestMutations.delete(key)
+		await typeManifestMutations.create({ ...manifest, instanceId: 'forged' } as TypeManifest)
+		const second = await load()
+		assert.ok(second.instanceId)
+		assert.notEqual(second.instanceId, 'forged')
+		assert.notEqual(second.instanceId, first.instanceId)
+	})
+
+	it('keeps the instance across edits and renames, ignoring a client-supplied one', async () => {
+		const before = await load()
+		await typeManifestMutations.update({
+			...key,
+			update: { ...manifest, name: 'edited', instanceId: 'forged' } as TypeManifest
+		})
+		assert.equal((await load()).instanceId, before.instanceId)
+		const renamed = await typeManifestMutations.update({
+			...key,
+			update: { ...manifest, id: 'vol-test-renamed' } as TypeManifest
+		})
+		try {
+			assert.equal(renamed.result?.instanceId, before.instanceId)
+		} finally {
+			db.prepare(`DELETE FROM typeManifests WHERE id = 'vol-test-renamed'`).run()
+		}
+	})
+
+	it('recreating an identical document gives a different revision, refusing old delete and update', async () => {
+		const old = await load()
+		const fresh = await recreate()
+		assert.notEqual(fresh.revision, old.revision)
+		const mute = mock.method(console, 'error', () => undefined)
+		const del = await typeManifestMutations.delete({ ...key, expectedRevision: old.revision })
+		const upd = await typeManifestMutations.update({
+			...key,
+			update: { ...manifest, name: 'late edit' } as TypeManifest,
+			expectedRevision: old.revision
+		})
+		mute.mock.restore()
+		assert.equal((del.error as { code?: string }).code, 'STALE_MANIFEST')
+		assert.equal((upd.error as { code?: string }).code, 'STALE_MANIFEST')
+		assert.equal((await load()).name, manifest.name, 'no write happened')
+		const ok = await typeManifestMutations.update({
+			...key,
+			update: { ...manifest, name: 'fine' } as TypeManifest,
+			expectedRevision: fresh.revision
+		})
+		assert.equal(ok.error, undefined)
+		assert.notEqual(ok.result?.revision, fresh.revision)
+	})
+
+	it('a stale settings save with the old instanceId does not apply to the recreated type', async () => {
+		const old = await load()
+		await settingsMutations.create({})
+		await settingsMutations.update({
+			pieceVolumeDefaults: { [PIECE_TYPE]: { volume: 0.2, instanceId: old.instanceId } }
+		})
+		await recreate()
+		const res = await settingsMutations.update({
+			pieceVolumeDefaults: { [PIECE_TYPE]: { volume: 0.2, instanceId: old.instanceId } }
+		})
+		assert.equal(res.error, undefined)
+		assert.deepEqual(res.result?.pieceVolumeDefaults, {})
+	})
+
+	it('an override applies only to the matching instance, and is bound on save', async () => {
+		insertRundownSegmentPart()
+		const current = await load()
+		await settingsMutations.create({})
+		const saved = await settingsMutations.update({
+			pieceVolumeDefaults: { [PIECE_TYPE]: { volume: 0.2, instanceId: current.instanceId } }
+		})
+		assert.deepEqual(saved.result?.pieceVolumeDefaults, {
+			[PIECE_TYPE]: { volume: 0.2, instanceId: current.instanceId }
+		})
+		assert.equal((await createPiece()).payload.volume, 0.2)
+		// Forge a binding to some other instance directly in storage: it must stay inert.
+		db.prepare(
+			`UPDATE settings SET document = json_set(document, '$.pieceVolumeDefaults', json(?)) WHERE id = 'settings'`
+		).run(JSON.stringify({ [PIECE_TYPE]: { volume: 0.2, instanceId: 'other' } }))
+		assert.equal((await createPiece()).payload.volume, 0.7)
+	})
+
+	it('an unbound legacy override is bound to the current instance by a save', async () => {
+		const current = await load()
+		await settingsMutations.create({})
+		const saved = await settingsMutations.update({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.4 } })
+		assert.deepEqual(saved.result?.pieceVolumeDefaults, {
+			[PIECE_TYPE]: { volume: 0.4, instanceId: current.instanceId }
+		})
+	})
+
+	it('startup migration assigns instances to old rows and binds legacy overrides, idempotently', async () => {
+		db.prepare(
+			`UPDATE typeManifests SET document = json_remove(document, '$.instanceId') WHERE id = ?`
+		).run(PIECE_TYPE)
+		await settingsMutations.create({ pieceVolumeDefaults: { [PIECE_TYPE]: 0.4, ghost: 0.5 } })
+		await initializeDefaults()
+		const migrated = await load()
+		assert.ok(migrated.instanceId)
+		const expected = { [PIECE_TYPE]: { volume: 0.4, instanceId: migrated.instanceId } }
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, expected)
+		await initializeDefaults()
+		assert.equal((await load()).instanceId, migrated.instanceId)
+		assert.deepEqual((await settingsMutations.readRaw()).result?.pieceVolumeDefaults, expected)
+	})
+})
+
+describe('reset/reload ack a committed change whose follow-up read fails as ok with a warning', () => {
+	afterEach(() => mock.restoreAll())
+	it('acks { ok: true, warning } instead of failing', async () => {
+		const backup = db.prepare(`SELECT * FROM typeManifests`).all() as Array<Record<string, unknown>>
+		try {
+			for (const action of ['reloadManifests', 'reset']) {
+				const mute = mock.method(console, 'error', () => undefined)
+				mock.method(settingsMutations, 'read', async () => ({ error: new Error('read down') }))
+				let handler: (a: string, p: unknown, cb: (r: unknown) => void) => Promise<void>
+				const socket = {
+					data: { user: { role: 'editor' } },
+					on: (_e: string, h: typeof handler) => {
+						handler = h
+					}
+				} as unknown as Socket
+				registerSettingsHandlers(socket, {} as Server)
+				const ack = (await new Promise<unknown>(
+					(resolve) => void handler(action, undefined, resolve)
+				)) as { ok: boolean; warning?: string }
+				mock.restoreAll()
+				mute.mock.restore()
+				assert.equal(ack.ok, true)
+				assert.match(String(ack.warning), /read down/)
+			}
+		} finally {
+			db.prepare(`DELETE FROM typeManifests`).run()
+			for (const r of backup) {
+				db.prepare(`INSERT INTO typeManifests (id, document, entityType) VALUES (?, ?, ?)`).run(
+					r.id as string,
+					r.document as string,
+					r.entityType as string
+				)
+			}
+		}
 	})
 })

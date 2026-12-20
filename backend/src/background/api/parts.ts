@@ -15,7 +15,8 @@ import {
 	MutationPartCloneFromSegmentToSegment,
 	TypeManifestEntity,
 	type DefaultPieceTemplate,
-	type TypeManifest
+	type TypeManifest,
+	type PieceVolumeOverride
 } from '../interfaces'
 import { needsVolumeOverrides, payloadDefaultsForManifest } from '../pieceVolumeDefaults'
 import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
@@ -288,7 +289,7 @@ export const mutations = {
 		// fault fails the create instead of leaving a partial part.
 		let presetTemplates: DefaultPieceTemplate[] | undefined
 		let pieceManifestList: TypeManifest[] = []
-		let volumeOverrides: Record<string, number> | undefined
+		let volumeOverrides: Record<string, PieceVolumeOverride> | undefined
 		if (payload.fromPreset) {
 			presetTemplates =
 				payload.presetPieces !== undefined ?
