@@ -465,6 +465,7 @@ describe('isOpaqueBlackFrame', () => {
 
 	it('does not flag a transparent frame (layers below stay visible)', () => {
 		assert.equal(isOpaqueBlackFrame(frame([0, 0, 0, 0])), false)
+		assert.equal(isOpaqueBlackFrame(frame([0, 0, 0, 128])), false) // half-transparent
 	})
 
 	it('does not flag a frame with visible content', () => {

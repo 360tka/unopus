@@ -56,6 +56,8 @@ export function MediaPickerField({
 	const [error, setError] = useState<string | null>(null)
 	const [probing, setProbing] = useState(false)
 	const requestIdRef = useRef(0)
+	/** Bumped per rundownId/subdir effect — an old scope must not clear the new one's loading. */
+	const scopeRef = useRef(0)
 	const durationRequestIdRef = useRef(0)
 	const datalistId = useId()
 
@@ -67,6 +69,7 @@ export function MediaPickerField({
 	const loadMedia = useCallback(
 		async (options?: { showInitialLoading?: boolean }) => {
 			const requestId = ++requestIdRef.current
+			const scope = scopeRef.current
 			const showInitialLoading = options?.showInitialLoading ?? false
 
 			if (showInitialLoading) {
@@ -89,8 +92,9 @@ export function MediaPickerField({
 				setError((e as Error).message)
 				setFiles([])
 			} finally {
-				// Not gated on requestId: a slow first listing superseded by a poll must still unlock the picker.
-				if (showInitialLoading) {
+				// Gated on scope, not requestId: a slow first listing superseded by a poll in the
+				// same scope must still unlock the picker.
+				if (showInitialLoading && scope === scopeRef.current) {
 					setInitialLoading(false)
 				}
 			}
@@ -99,6 +103,7 @@ export function MediaPickerField({
 	)
 
 	useEffect(() => {
+		scopeRef.current += 1
 		void loadMedia({ showInitialLoading: true })
 		const interval = window.setInterval(() => {
 			void loadMedia()

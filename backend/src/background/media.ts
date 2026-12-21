@@ -727,9 +727,11 @@ const LAST_FRAME_PROBE_HEIGHT = 18
 const LAST_FRAME_PROBE_BYTES = LAST_FRAME_PROBE_WIDTH * LAST_FRAME_PROBE_HEIGHT * 4
 /** Max premultiplied 8-bit channel value still counted as black (limited-range noise). */
 const BLACK_CHANNEL_MAX = 16
+/** Mean alpha a frame needs to count as opaque — a half-transparent black still shows the layer below. */
+const OPAQUE_ALPHA_MIN = 250
 
 /**
- * True when an RGBA frame is opaque black: mostly opaque and no visible pixel
+ * True when an RGBA frame is opaque black: near-opaque and no visible pixel
  * brighter than {@link BLACK_CHANNEL_MAX}. A transparent frame is not black. It
  * shows the layers below. An opaque black last frame is held by Caspar after a
  * non-looping clip ends and covers everything below it (bg_loop / pod on the LED).
@@ -747,7 +749,7 @@ export function isOpaqueBlackFrame(rgba: Uint8Array): boolean {
 			return false
 		}
 	}
-	return alphaSum / pixels >= 128
+	return alphaSum / pixels >= OPAQUE_ALPHA_MIN
 }
 
 /**
