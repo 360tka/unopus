@@ -600,7 +600,11 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 			}
 		}
 
-		if (document && 'id' in document && result) {
+		// The resync above can take a while: if a later save flipped sync meanwhile, that save
+		// owns the Core add/remove — publishing this older snapshot could undo it.
+		const current = result ? (await mutations.readOne(result.id)).result : undefined
+		const syncFlippedMeanwhile = Boolean(current && result && Boolean(current.sync) !== Boolean(result.sync))
+		if (document && 'id' in document && result && !syncFlippedMeanwhile) {
 			try {
 				await sendRundownDiffToCore(document, result)
 			} catch (error) {

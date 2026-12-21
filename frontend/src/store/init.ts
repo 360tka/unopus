@@ -67,6 +67,13 @@ export function initStore(dispatch: AppDispatch): void {
 	getSocket().on('rundowns:update', (rundown: Rundown) => {
 		if (rundown && typeof rundown.id === 'string') dispatch(replaceRundown(rundown))
 	})
+	// Broadcasts missed while disconnected (presenter, times, name) — reload the list on reconnect.
+	getSocket().io.on('reconnect', () => {
+		ipcAPI
+			.getRundowns()
+			.then((rundowns) => dispatch(initRundowns(rundowns)))
+			.catch((error) => console.error('Error reloading rundowns after reconnect:', error))
+	})
 
 	getSocket().on('presence:update', (focuses: PresenceFocus[]) => {
 		dispatch(setPresenceFocuses(Array.isArray(focuses) ? focuses : []))
