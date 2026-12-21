@@ -79,7 +79,8 @@ export function AppSidebar() {
 	// shortcut: "today" is evaluated on render, so an idle tab left open past midnight
 	// keeps yesterday's list until the next navigation; add a midnight timer if that bites.
 	const todayStart = new Date().setHours(0, 0, 0, 0)
-	const todayEnd = todayStart + 24 * 60 * 60 * 1000
+	// Next local midnight, not +24h — DST days are 23/25 hours long.
+	const todayEnd = new Date(todayStart).setDate(new Date(todayStart).getDate() + 1)
 	const todaysRundowns = rundowns
 		.filter(
 			(r) =>
