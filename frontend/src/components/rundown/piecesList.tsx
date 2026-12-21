@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { useNavigate } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { BsLockFill } from 'react-icons/bs'
@@ -31,7 +32,6 @@ import {
 	resolveWipeCutPointSeconds,
 	formatSecondsPrecise
 } from '~/util/pieceDuration'
-import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
 import { useRowLocks } from '~/hooks/usePresence'
 import { Button, Stack } from 'react-bootstrap'
 
@@ -73,9 +73,8 @@ export function PiecesList({ part }: { part: Part }) {
 
 	const pieces = useAppSelector((state) => selectPiecesByPart(state, partIds))
 	const { readiness } = useRundownReadinessContext()
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const settings = useAppSelector((s) => s.settings.settings)
-	const scriptCps = resolveEffectiveScriptCps({ userScriptCps, settingsCps: settings?.scriptCps })
+	const scriptCps = useRundownScriptCps(rundownId)
 	const durationOpts = useMemo(
 		() => ({
 			scriptCps,

@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { useMemo, useRef, useState } from 'react'
 import { Button, Modal } from 'react-bootstrap'
 import {
@@ -16,8 +17,7 @@ import { EditorialStatusBadge } from '../editorialStatusBadge'
 import { formatPartOnAirDuration, resolvePartOnAirDuration } from '~/util/pieceDuration'
 import {
 	partSupportsAutoNext,
-	partUsesScriptDuration,
-	resolveEffectiveScriptCps
+	partUsesScriptDuration
 } from '~/util/scriptReadingTime'
 import { resolveEffectiveIluDurationMode } from '~backend/background/storyDuration'
 import { firstScriptLine } from '~/util/scriptPreview'
@@ -106,7 +106,6 @@ export function SidebarPartRow({ part }: { part: Part }) {
 	const partTypeManifest = useAppSelector((state) =>
 		findTypeManifest(state.typeManifests.manifests, livePart.partType, TypeManifestEntity.Part)
 	)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const userScriptRowTextMode = useAppSelector((s) => s.auth.user?.scriptRowTextMode)
 	const userScriptRowTextScale = useAppSelector((s) => s.auth.user?.scriptRowTextScale)
 	const userRole = useAppSelector((s) => s.auth.user?.role)
@@ -116,7 +115,7 @@ export function SidebarPartRow({ part }: { part: Part }) {
 		() => allPieces.filter((piece) => piece.partId === livePart.id),
 		[allPieces, livePart.id]
 	)
-	const scriptCps = resolveEffectiveScriptCps({ userScriptCps, settingsCps: settings?.scriptCps })
+	const scriptCps = useRundownScriptCps(livePart.rundownId)
 	const siteDurationMode = settings?.iluDurationMode ?? 'auto'
 	const durationOpts = useMemo(
 		() => ({

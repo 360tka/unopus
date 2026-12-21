@@ -1,10 +1,10 @@
 import type { UserRole } from '~/lib/authApi'
 
-export const USER_ROLES: UserRole[] = ['viewer', 'editor', 'admin']
+export const USER_ROLES: UserRole[] = ['viewer', 'editor', 'presenter', 'admin']
 
 /** Rundown / piece mutations — viewers are read-only. */
 export function canEditRundown(role: UserRole | undefined | null): boolean {
-	return role === 'editor' || role === 'admin'
+	return role === 'editor' || role === 'presenter' || role === 'admin'
 }
 
 export function isAdminRole(role: UserRole | undefined | null): boolean {
@@ -17,6 +17,8 @@ export function roleLabel(role: UserRole): string {
 			return 'Viewer'
 		case 'editor':
 			return 'Editor'
+		case 'presenter':
+			return 'Presenter'
 		case 'admin':
 			return 'Admin'
 		default:

@@ -1,3 +1,4 @@
+import { broadcastStoryDurationSync, syncStoryDurationsForPart } from '../storyDurationSync.js'
 import {
 	DBRundown,
 	IpcOperationType,
@@ -505,7 +506,7 @@ export function registerRundownsHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Update:
 				{
-					const { result, error } = await handleUpdateRundown(payload)
+					const { result, error } = await handleUpdateRundown(payload, io)
 					// Errors must be serialized explicitly: Error.message is not enumerable.
 					callback({
 						result,
@@ -568,7 +569,7 @@ async function handleCopyRundown(payload: MutationRundownCopy) {
 
 	return { result, error: returnedError }
 }
-async function handleUpdateRundown(payload: MutationRundownUpdate) {
+async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) {
 	{
 		let returnedError: unknown | Error | undefined
 
@@ -576,6 +577,21 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 		const { result, error: updateError } = await mutations.update(payload)
 
 		if (updateError) returnedError = updateError
+
+		// New presenter = new CPS: recompute stored script times before Core gets the update.
+		if (
+			document &&
+			'id' in document &&
+			result &&
+			(document.presenterId ?? null) !== (result.presenterId ?? null)
+		) {
+			try {
+				await resyncRundownStoryDurations(result.id, io)
+			} catch (error) {
+				console.error('Failed to resync story durations after presenter change', error)
+				returnedError = error
+			}
+		}
 
 		if (document && 'id' in document && result) {
 			try {
@@ -642,6 +658,15 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 		// client must drop the entry even when the Core delete failed, otherwise the
 		// store keeps a zombie the backend no longer knows about.
 		return { committed: deleteError === undefined, error: deleteError ?? coreError }
+	}
+}
+
+/** Recompute and broadcast stored story/piece durations for every part of a rundown. */
+async function resyncRundownStoryDurations(rundownId: string, io?: Server): Promise<void> {
+	const partIds = db.prepare(`SELECT id FROM parts WHERE rundownId = ?`).all(rundownId) as Array<{ id: string }>
+	for (const { id } of partIds) {
+		await syncStoryDurationsForPart(id)
+		if (io) broadcastStoryDurationSync(io, id)
 	}
 }
 

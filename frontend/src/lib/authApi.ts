@@ -1,6 +1,7 @@
 import { reauthenticateSocket } from './socket'
 
-export type UserRole = 'viewer' | 'editor' | 'admin'
+/** presenter = editor permissions + listed as a rundown's script reader. */
+export type UserRole = 'viewer' | 'editor' | 'presenter' | 'admin'
 
 export type ScriptRowTextMode = 'none' | 'excerpt' | 'full'
 
@@ -160,4 +161,16 @@ export type CoreDiagnosticsResponse = {
 
 export async function fetchCoreDiagnostics() {
 	return request<CoreDiagnosticsResponse>('/api/core/diagnostics')
+}
+
+export interface Presenter {
+	id: string
+	displayName: string
+	/** Presenter's reading speed; null = site default. */
+	scriptCps: number | null
+}
+
+export async function fetchPresenters(): Promise<Presenter[]> {
+	const data = await request<{ presenters: Presenter[] }>('/api/presenters')
+	return data.presenters
 }

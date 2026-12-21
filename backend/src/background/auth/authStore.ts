@@ -77,7 +77,7 @@ function migrateUsersTableV2(): void {
 			username TEXT NOT NULL UNIQUE,
 			password_hash TEXT NOT NULL,
 			display_name TEXT NOT NULL,
-			role TEXT NOT NULL CHECK(role IN ('viewer', 'editor', 'admin')),
+			role TEXT NOT NULL CHECK(role IN ('viewer', 'editor', 'presenter', 'admin')),
 			active INTEGER NOT NULL DEFAULT 1,
 			script_cps REAL,
 			script_row_text_mode TEXT,
@@ -90,6 +90,58 @@ function migrateUsersTableV2(): void {
 			${hasScriptCps ? 'script_cps' : 'NULL'},
 			${textModeExpr},
 			${hasTheme ? 'theme' : 'NULL'}
+		FROM users;
+		CREATE TABLE sessions_new (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			expires_at INTEGER NOT NULL
+		);
+		INSERT INTO sessions_new (id, user_id, expires_at)
+		SELECT id, user_id, expires_at FROM sessions;
+		DROP TABLE sessions;
+		DROP TABLE users;
+		ALTER TABLE users_new RENAME TO users;
+		CREATE TABLE sessions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id)
+		);
+		INSERT INTO sessions (id, user_id, expires_at)
+		SELECT id, user_id, expires_at FROM sessions_new;
+		DROP TABLE sessions_new;
+		COMMIT;
+	`)
+}
+
+/**
+ * Allow the 'presenter' role on tables created before it existed. SQLite cannot
+ * ALTER a CHECK constraint, so rebuild users (and sessions, which reference it)
+ * copying every current column.
+ */
+function migrateUsersPresenterRole(): void {
+	const tableSql = db
+		.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`)
+		.get() as { sql?: string } | undefined
+	if (!tableSql?.sql || tableSql.sql.includes("'presenter'")) {
+		return
+	}
+	db.exec(`
+		BEGIN;
+		CREATE TABLE users_new (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			role TEXT NOT NULL CHECK(role IN ('viewer', 'editor', 'presenter', 'admin')),
+			active INTEGER NOT NULL DEFAULT 1,
+			script_cps REAL,
+			script_row_text_mode TEXT,
+			script_row_text_scale REAL,
+			theme TEXT
+		);
+		INSERT INTO users_new (id, username, password_hash, display_name, role, active, script_cps, script_row_text_mode, script_row_text_scale, theme)
+		SELECT id, username, password_hash, display_name, role, active, script_cps, script_row_text_mode, script_row_text_scale, theme
 		FROM users;
 		CREATE TABLE sessions_new (
 			id TEXT PRIMARY KEY,
@@ -150,7 +202,7 @@ export function initAuthTables(): void {
 			username TEXT NOT NULL UNIQUE,
 			password_hash TEXT NOT NULL,
 			display_name TEXT NOT NULL,
-			role TEXT NOT NULL CHECK(role IN ('viewer', 'editor', 'admin')),
+			role TEXT NOT NULL CHECK(role IN ('viewer', 'editor', 'presenter', 'admin')),
 			active INTEGER NOT NULL DEFAULT 1,
 			script_cps REAL,
 			script_row_text_mode TEXT,
@@ -181,6 +233,7 @@ export function initAuthTables(): void {
 
 	migrateUsersTableV2()
 	migrateUsersScriptTextScaleColumn()
+	migrateUsersPresenterRole()
 
 	const countRow = db.prepare(`SELECT COUNT(*) AS count FROM users`).get() as { count: number }
 	if (countRow.count === 0) {
@@ -392,6 +445,30 @@ export function listUsers(): AuthUser[] {
 		)
 		.all() as unknown as UserRow[]
 	return rows.map(rowToUser)
+}
+
+export interface Presenter {
+	id: string
+	displayName: string
+	/** null = site default CPS */
+	scriptCps: number | null
+}
+
+/** Active presenters, for the rundown presenter picker and reading-time CPS. */
+export function listPresenters(): Presenter[] {
+	return listUsers()
+		.filter((user) => user.active && user.role === 'presenter')
+		.map((user) => ({ id: user.id, displayName: user.displayName, scriptCps: user.scriptCps ?? null }))
+		.sort((a, b) => a.displayName.localeCompare(b.displayName))
+}
+
+/** A presenter's CPS; undefined when the id is not an active presenter or has no CPS set. */
+export function getPresenterScriptCps(userId: string | null | undefined): number | undefined {
+	if (!userId) return undefined
+	const row = db
+		.prepare(`SELECT script_cps FROM users WHERE id = ? AND role = 'presenter' AND active = 1`)
+		.get(userId) as { script_cps?: number | null } | undefined
+	return typeof row?.script_cps === 'number' ? row.script_cps : undefined
 }
 
 export class DuplicateUsernameError extends Error {
