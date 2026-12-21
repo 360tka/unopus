@@ -11,6 +11,7 @@ import {
 import { fetchAppConfig } from '~/lib/mediaApi'
 import type { Piece, TypeManifest } from '~backend/background/interfaces'
 import { resolveSourceEnabled, trimSourceText } from '~/util/sourcePayload'
+import { expandWeatherCities } from '~/util/weatherPreview'
 
 const GFX_PREVIEW_MESSAGE = 'sofie-gfx-preview'
 const GFX_PREVIEW_READY = 'sofie-gfx-preview-ready'
@@ -20,6 +21,10 @@ function buildPreviewPayload(payload: Record<string, unknown>): Record<string, u
 	delete previewPayload.sourceEnabled
 	delete previewPayload.iluFallback
 	delete previewPayload.iluPrerendered
+	if (previewPayload.cities !== undefined) {
+		Object.assign(previewPayload, expandWeatherCities(previewPayload.cities))
+		delete previewPayload.cities
+	}
 
 	const sourceText = trimSourceText(payload.source)
 	const sourceEnabled = resolveSourceEnabled(payload.sourceEnabled, sourceText)
