@@ -344,6 +344,20 @@ function readRundownMediaFolderOverrideSync(rundownId: string): string | undefin
 
 /** NAS project ordering folder inside `<yy>_PROJEKTY` — fixed per show. */
 const NAS_PROJECT_FOLDER = '016_Spravy_360s'
+/** `<yy>_PROJEKTY/016_Spravy_360s/<MMDD>/<file>` — a broadcast-day clips path. */
+const DATED_CLIPS_PATH_RE = new RegExp(`^\\d{2}_PROJEKTY/${NAS_PROJECT_FOLDER}/\\d{4}/(.+)$`)
+
+/**
+ * Point a broadcast-day clip path at `dayFolder`, keeping the filename
+ * (`…/1217/HEADLINE1.mov` → `…/1222/HEADLINE1.mov`). Undefined when `value` is
+ * not a dated clips path (persistent loops/wipes/assets, empty, non-string).
+ */
+export function rebaseDatedClipPath(value: unknown, dayFolder: string): string | undefined {
+	if (typeof value !== 'string') return undefined
+	const match = DATED_CLIPS_PATH_RE.exec(value.trim())
+	return match ? path.posix.join(dayFolder, match[1]) : undefined
+}
+
 /** Physical NAS subtree for persistent media; piece payloads keep flat logical paths. */
 const NAS_PERSISTENT_MEDIA_FOLDER = '99_TECH/01_CCG_INGEST'
 const PERSISTENT_MEDIA_SUBDIRS = new Set(['loops', 'wipes', 'assets'])
@@ -395,7 +409,7 @@ function getRundownBroadcastDayPath(rundownId: string): string {
 }
 
 /** Clips folder for a rundown — explicit manual override first, then the broadcast date folder. */
-function getRundownClipsFolderPath(rundownId: string): string {
+export function getRundownClipsFolderPath(rundownId: string): string {
 	return readRundownMediaFolderOverrideSync(rundownId) ?? getRundownBroadcastDayPath(rundownId)
 }
 

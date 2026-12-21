@@ -32,6 +32,7 @@ import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
 import { isValidIanaTimeZone, retimeTimestampToDate } from '../dailyGenerationTime'
 import { normalizeRundownMediaFolderPath } from '../rundownMediaFolder.js'
+import { getRundownClipsFolderPath, rebaseDatedClipPath } from '../media.js'
 
 
 export async function mutateRundown(rundown: Rundown): Promise<MutatedRundown> {
@@ -255,6 +256,10 @@ export const mutations = {
 
 					if (copiedSegments.error) {
 						throw new Error('Copying the segments into the rundown failed')
+					}
+
+					if (sourceRundown.isTemplate) {
+						await rebaseTemplateClipsToRundownDay(newRundown.id)
 					}
 
 					const { result: partsResult, error: partsResultReadError } = await partMutations.read({
@@ -642,6 +647,29 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 		// client must drop the entry even when the Core delete failed, otherwise the
 		// store keeps a zombie the backend no longer knows about.
 		return { committed: deleteError === undefined, error: deleteError ?? coreError }
+	}
+}
+
+/**
+ * A template's clip paths still point at the date folder they were picked from.
+ * Move them to the generated rundown's own clips folder (same filename), so
+ * fixed-name clips (HEADLINE1–3) wait for today's file instead of showing
+ * yesterday's as ready.
+ */
+export async function rebaseTemplateClipsToRundownDay(rundownId: string): Promise<void> {
+	const dayFolder = getRundownClipsFolderPath(rundownId)
+	const { result, error } = await piecesMutations.read({ rundownId })
+	if (error) throw error
+	const pieces = Array.isArray(result) ? result : result ? [result] : []
+	for (const piece of pieces) {
+		const changed: Record<string, string> = {}
+		for (const [key, value] of Object.entries(piece.payload ?? {})) {
+			const rebased = rebaseDatedClipPath(value, dayFolder)
+			if (rebased !== undefined && rebased !== value) changed[key] = rebased
+		}
+		if (Object.keys(changed).length === 0) continue
+		const { error: updateError } = await piecesMutations.update({ ...piece, payload: changed })
+		if (updateError) throw updateError
 	}
 }
 

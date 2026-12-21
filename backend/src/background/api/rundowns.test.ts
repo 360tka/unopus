@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { db } from '../db.js'
 import type { Rundown } from '../interfaces.js'
-import { mutations } from './rundowns.js'
+import { mutations, rebaseTemplateClipsToRundownDay } from './rundowns.js'
 
 function rundownDocument(id: string): Rundown {
 	return {
@@ -278,5 +278,59 @@ describe('rundown delete transactions', () => {
 			'nothing may be deleted when BEGIN failed'
 		)
 		db.prepare(`DELETE FROM rundowns WHERE id = ?`).run(id)
+	})
+})
+
+describe('rebaseTemplateClipsToRundownDay', () => {
+	it('moves dated clip paths to the rundown day folder and keeps persistent media', async () => {
+		const id = `test-template-rebase-${Date.now()}`
+		const segmentId = `${id}-segment`
+		const partId = `${id}-part`
+		const pieceId = `${id}-piece`
+		// Generated copy: 2026-12-22 18:30 Europe/Bratislava, no folder override.
+		db.prepare(`INSERT INTO rundowns (id, playlistId, document) VALUES (?, NULL, json(?))`).run(
+			id,
+			JSON.stringify({ ...rundownDocument(id), expectedStartTime: Date.UTC(2026, 11, 22, 17, 30) })
+		)
+		db.prepare(`INSERT INTO segments (id, playlistId, rundownId, document) VALUES (?, NULL, ?, json('{}'))`).run(
+			segmentId,
+			id
+		)
+		db.prepare(
+			`INSERT INTO parts (id, playlistId, rundownId, segmentId, document) VALUES (?, NULL, ?, ?, json('{}'))`
+		).run(partId, id, segmentId)
+		db.prepare(
+			`INSERT INTO pieces (id, playlistId, segmentId, rundownId, partId, document) VALUES (?, NULL, ?, ?, ?, json(?))`
+		).run(
+			pieceId,
+			segmentId,
+			id,
+			partId,
+			JSON.stringify({
+				name: 'HEADLINE1.mov',
+				pieceType: 'headline',
+				payload: {
+					iluFile: '26_PROJEKTY/016_Spravy_360s/1217/HEADLINE1.mov',
+					fileName: 'loops/bg_loop.mov',
+					volume: 0.1
+				}
+			})
+		)
+		try {
+			await rebaseTemplateClipsToRundownDay(id)
+			const row = db.prepare(`SELECT document FROM pieces WHERE id = ?`).get(pieceId) as { document: string }
+			const doc = JSON.parse(row.document)
+			assert.deepEqual(doc.payload, {
+				iluFile: '26_PROJEKTY/016_Spravy_360s/1222/HEADLINE1.mov',
+				fileName: 'loops/bg_loop.mov',
+				volume: 0.1
+			})
+			assert.equal(doc.name, 'HEADLINE1.mov')
+		} finally {
+			db.prepare(`DELETE FROM pieces WHERE id = ?`).run(pieceId)
+			db.prepare(`DELETE FROM parts WHERE id = ?`).run(partId)
+			db.prepare(`DELETE FROM segments WHERE id = ?`).run(segmentId)
+			db.prepare(`DELETE FROM rundowns WHERE id = ?`).run(id)
+		}
 	})
 })
