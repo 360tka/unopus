@@ -610,7 +610,11 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 		}
 
 		// Other tabs keep rundown docs in their store — push the saved one (presenter, times, name).
-		if (result && io) io.emit('rundowns:update', result)
+		// Re-read: a later save may have landed while this one waited on resync / Core.
+		if (result && io) {
+			const { result: latest } = await mutations.readOne(result.id)
+			if (latest) io.emit('rundowns:update', latest)
+		}
 
 		return { result, error: returnedError }
 	}

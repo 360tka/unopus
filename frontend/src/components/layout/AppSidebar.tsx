@@ -76,16 +76,18 @@ export function AppSidebar() {
 		: undefined
 
 	// Non-template rundowns set to air today, earliest first. Re-render at local midnight.
-	const [todayStart, setTodayStart] = useState(() => new Date().setHours(0, 0, 0, 0))
+	// The tick always changes, so the timer re-arms even if it fires early (clock moved back).
+	const [midnightTick, setMidnightTick] = useState(0)
+	const todayStart = new Date().setHours(0, 0, 0, 0)
 	useEffect(() => {
-		const next = new Date(todayStart)
-		next.setDate(next.getDate() + 1)
+		const next = new Date()
+		next.setHours(24, 0, 0, 0)
 		const timer = window.setTimeout(
-			() => setTodayStart(new Date().setHours(0, 0, 0, 0)),
+			() => setMidnightTick((t) => t + 1),
 			Math.max(1000, next.getTime() - Date.now())
 		)
 		return () => window.clearTimeout(timer)
-	}, [todayStart])
+	}, [midnightTick])
 	// Next local midnight, not +24h — DST days are 23/25 hours long.
 	const todayEnd = new Date(todayStart).setDate(new Date(todayStart).getDate() + 1)
 	const todaysRundowns = rundowns
