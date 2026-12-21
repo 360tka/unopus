@@ -840,10 +840,14 @@
 
 .piece-properties-form__header {
 	display: flex;
+	flex-direction: column;
 	align-items: flex-start;
-	justify-content: space-between;
-	gap: 0.6rem;
-	flex-wrap: wrap;
+	gap: 0.4rem;
+
+	// Actions sit under the title on the left, matching the part panel.
+	.properties-form-actions {
+		justify-content: flex-start;
+	}
 }
 
 .piece-properties-form__title {
