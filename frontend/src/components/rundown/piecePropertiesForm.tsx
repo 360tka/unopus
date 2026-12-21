@@ -325,7 +325,9 @@ function NewsTranscriptPanel({
 			onSaved(transcriptJson)
 			const text = (done.text ?? '').trim()
 			const latestPart = latestRef.current.part
-			if (latestPart && text) {
+			// Retry-safe: a repeat click (or a retry after a failed script write) never adds a second copy.
+			const appendText = Boolean(latestPart && text && !latestPart.script?.includes(text))
+			if (latestPart && appendText) {
 				await dispatch(
 					updatePart({
 						part: {
@@ -338,7 +340,7 @@ function NewsTranscriptPanel({
 			toasts.show({
 				headerContent: 'Clip transcript',
 				bodyContent:
-					latestPart && text
+					appendText
 						? 'Word timings saved on the clip and text added to the story script'
 						: 'Word timings saved on the clip'
 			})
