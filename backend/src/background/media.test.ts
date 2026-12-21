@@ -475,6 +475,37 @@ describe('isOpaqueBlackFrame', () => {
 })
 
 describe('last-frame black check in media listings', () => {
+	it('returns the duration without waiting for a slow frame check', async () => {
+		const restoreSettings = clearSettingsIngestMediaRoot()
+		const ingestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 're-probe-slowframe-'))
+		const bin = path.join(ingestRoot, 'bin')
+		fs.mkdirSync(bin)
+		fs.writeFileSync(path.join(ingestRoot, 'slow.mov'), 'x')
+		writeExecutable(
+			path.join(bin, 'ffprobe'),
+			`#!/bin/sh
+printf '%s' '{"format":{"duration":"3"}}'
+`
+		)
+		writeExecutable(path.join(bin, 'ffmpeg'), `#!/bin/sh\nsleep 3\n`)
+		const previousRoot = process.env.INGEST_MEDIA_ROOT
+		const previousPath = process.env.PATH
+		process.env.INGEST_MEDIA_ROOT = ingestRoot
+		process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ''}`
+		try {
+			const started = Date.now()
+			assert.equal(await probeRelativeMediaDurationSeconds('slow.mov'), 3)
+			assert.ok(Date.now() - started < 2000, 'duration must not wait for ffmpeg')
+		} finally {
+			if (previousRoot === undefined) delete process.env.INGEST_MEDIA_ROOT
+			else process.env.INGEST_MEDIA_ROOT = previousRoot
+			if (previousPath === undefined) delete process.env.PATH
+			else process.env.PATH = previousPath
+			fs.rmSync(ingestRoot, { recursive: true, force: true })
+			restoreSettings()
+		}
+	})
+
 	it('marks clips whose last frame is opaque black', async () => {
 		const restoreSettings = clearSettingsIngestMediaRoot()
 		const ingestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 're-probe-black-'))

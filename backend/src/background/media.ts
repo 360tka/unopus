@@ -448,8 +448,11 @@ const DURATION_CACHE_TTL_MS = 30 * 60 * 1000
 
 type MediaProbe = {
 	durationSeconds: number
-	/** True when the last video frame is opaque black (see {@link isOpaqueBlackFrame}). */
-	lastFrameBlack?: boolean
+	/**
+	 * Resolves true when the last video frame is opaque black (see {@link isOpaqueBlackFrame}).
+	 * Separate from the duration so export never waits on the slower frame decode.
+	 */
+	lastFrameBlack: Promise<boolean | undefined>
 }
 
 type DurationCacheEntry = MediaProbe & {
@@ -567,19 +570,20 @@ async function probeDurationCached(
 		return existing.promise
 	}
 
-	const probePromise: Promise<MediaProbe | undefined> = withFfprobeSlot(async () => {
-		const durationSeconds = await probeMediaDurationSeconds(filePath)
-		if (durationSeconds === undefined) {
-			return undefined
-		}
-		return { durationSeconds, lastFrameBlack: await probeLastFrameBlack(filePath) }
-	})
-		.then((probe) => {
+	const probePromise: Promise<MediaProbe | undefined> = withFfprobeSlot(() =>
+		probeMediaDurationSeconds(filePath)
+	)
+		.then((durationSeconds) => {
 			// Failures are not cached: a timeout or missing ffprobe must not suppress
 			// retries for the full successful-probe TTL.
-			if (probe !== undefined) {
-				setDurationCacheEntry(filePath, { ...probe, mtime, size, cachedAt: Date.now() })
+			if (durationSeconds === undefined) {
+				return undefined
 			}
+			const probe: MediaProbe = {
+				durationSeconds,
+				lastFrameBlack: withFfprobeSlot(() => probeLastFrameBlack(filePath))
+			}
+			setDurationCacheEntry(filePath, { ...probe, mtime, size, cachedAt: Date.now() })
 			return probe
 		})
 		.finally(() => {
@@ -706,7 +710,8 @@ export async function probeLastFrameBlack(absolutePath: string): Promise<boolean
 
 	return new Promise((resolve) => {
 		let settled = false
-		const chunks: Buffer[] = []
+		// Only the last frame matters — keep a tail of that size, not the whole decode.
+		let tail = Buffer.alloc(0)
 		const child = spawn(
 			'ffmpeg',
 			[
@@ -739,17 +744,19 @@ export async function probeLastFrameBlack(absolutePath: string): Promise<boolean
 		}, FFPROBE_TIMEOUT_MS)
 
 		child.stdout.on('data', (chunk: Buffer) => {
-			chunks.push(chunk)
+			tail = Buffer.concat([tail, chunk])
+			if (tail.length > LAST_FRAME_PROBE_BYTES) {
+				tail = tail.subarray(tail.length - LAST_FRAME_PROBE_BYTES)
+			}
 		})
 		// ENOENT when ffmpeg is missing; never touches ffprobeAvailability.
 		child.on('error', () => finish(undefined))
 		child.on('close', (code) => {
-			const out = Buffer.concat(chunks)
-			if (code !== 0 || out.length < LAST_FRAME_PROBE_BYTES) {
+			if (code !== 0 || tail.length < LAST_FRAME_PROBE_BYTES) {
 				finish(undefined)
 				return
 			}
-			finish(isOpaqueBlackFrame(out.subarray(out.length - LAST_FRAME_PROBE_BYTES)))
+			finish(isOpaqueBlackFrame(tail))
 		})
 	})
 }
@@ -930,6 +937,7 @@ export async function listRundownMedia(
 	const files: MediaFileEntry[] = await Promise.all(
 		fileInfos.map(async (info) => {
 			const probe = await probeDurationCached(info.filePath, info.mtime, info.size)
+			const lastFrameBlack = await probe?.lastFrameBlack
 
 			return {
 				name: info.name,
@@ -937,7 +945,7 @@ export async function listRundownMedia(
 				size: info.size,
 				mtime: info.mtime,
 				durationSeconds: probe?.durationSeconds,
-				...(probe?.lastFrameBlack ? { lastFrameBlack: true } : {})
+				...(lastFrameBlack ? { lastFrameBlack: true } : {})
 			}
 		})
 	)
