@@ -541,7 +541,15 @@ process.stdout.write(Buffer.from(Array.from({ length: 32 * 18 * 4 }, (_, i) => p
 		process.env.INGEST_MEDIA_ROOT = ingestRoot
 		process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ''}`
 		try {
-			const listing = await listRundownMedia(rundownId, 'clips')
+			// First listing starts the decode without waiting; a later poll reports it.
+			const first = await listRundownMedia(rundownId, 'clips')
+			assert.ok(first.files.every((f) => f.lastFrameBlack === undefined))
+			let listing = first
+			for (let i = 0; i < 50; i++) {
+				await new Promise((r) => setTimeout(r, 50))
+				listing = await listRundownMedia(rundownId, 'clips')
+				if (listing.files.some((f) => f.lastFrameBlack)) break
+			}
 			const byName = Object.fromEntries(listing.files.map((f) => [f.name, f]))
 			assert.equal(byName['black.mov']?.lastFrameBlack, true)
 			assert.equal(byName['ok.mov']?.lastFrameBlack, undefined)

@@ -447,31 +447,36 @@ const FRAME_PROBE_CONCURRENCY = 2
 const DURATION_CACHE_MAX = 512
 const DURATION_CACHE_TTL_MS = 30 * 60 * 1000
 
-type MediaProbe = {
-	durationSeconds: number
-	/**
-	 * Resolves true when the last video frame is opaque black (see {@link isOpaqueBlackFrame}).
-	 * Separate from the duration so export never waits on the slower frame decode.
-	 */
-	lastFrameBlack: Promise<boolean | undefined>
-}
-
-type DurationCacheEntry = MediaProbe & {
+type DurationCacheEntry = {
 	mtime: number
 	size: number
+	durationSeconds: number
 	cachedAt: number
 }
 
 type InFlightDurationProbe = {
 	mtime: number
 	size: number
-	promise: Promise<MediaProbe | undefined>
+	promise: Promise<number | undefined>
+}
+
+/** Last-frame check for one file version; `black` is set once the decode settles. */
+type FrameCheckEntry = {
+	mtime: number
+	size: number
+	done: boolean
+	black?: boolean
 }
 
 /** Cache probed durations across listRundownMedia polls (keyed by resolved absolute path). */
 const durationSecondsCache = new Map<string, DurationCacheEntry>()
 /** In-flight probes so overlapping polls reuse the same ffprobe only for the same file stats. */
 const inFlightDurationProbes = new Map<string, InFlightDurationProbe>()
+/**
+ * Last-frame checks keyed by path, independent of the duration cache so evicting a
+ * duration never restarts a decode. Only the rundown listing starts these.
+ */
+const frameChecks = new Map<string, FrameCheckEntry>()
 
 /**
  * Concurrency-limited runner: waits in a queue when `limit` runs are active.
@@ -556,6 +561,43 @@ function pruneDurationCache(liveFilePaths: Set<string>, folderPath: string): voi
 			durationSecondsCache.delete(key)
 		}
 	}
+	for (const key of frameChecks.keys()) {
+		if (key.startsWith(folderRoot) && !liveFilePaths.has(key)) {
+			frameChecks.delete(key)
+		}
+	}
+}
+
+/**
+ * Non-blocking last-frame classification: returns the finished result for this
+ * file version, else starts the decode (once) and returns undefined — a later
+ * listing poll picks the result up, so the picker never waits on ffmpeg.
+ */
+function peekLastFrameBlack(filePath: string, mtime: number, size: number): boolean | undefined {
+	const existing = frameChecks.get(filePath)
+	if (existing && existing.mtime === mtime && existing.size === size) {
+		return existing.black
+	}
+	const entry: FrameCheckEntry = { mtime, size, done: false }
+	frameChecks.set(filePath, entry)
+	if (frameChecks.size > DURATION_CACHE_MAX) {
+		// Oldest first; skip running decodes so they are never started twice.
+		for (const [key, candidate] of frameChecks) {
+			if (frameChecks.size <= DURATION_CACHE_MAX) break
+			if (candidate.done) frameChecks.delete(key)
+		}
+	}
+	// shortcut: a failed/timed-out decode is not retried until the file changes.
+	void withFrameProbeSlot(() => probeLastFrameBlack(filePath)).then(
+		(black) => {
+			entry.black = black
+			entry.done = true
+		},
+		() => {
+			entry.done = true
+		}
+	)
+	return undefined
 }
 
 /**
@@ -565,10 +607,10 @@ async function probeDurationCached(
 	filePath: string,
 	mtime: number,
 	size: number
-): Promise<MediaProbe | undefined> {
+): Promise<number | undefined> {
 	const cached = readDurationCacheEntry(filePath, mtime, size)
 	if (cached) {
-		return cached
+		return cached.durationSeconds
 	}
 
 	const existing = inFlightDurationProbes.get(filePath)
@@ -576,21 +618,16 @@ async function probeDurationCached(
 		return existing.promise
 	}
 
-	const probePromise: Promise<MediaProbe | undefined> = withFfprobeSlot(() =>
+	const probePromise: Promise<number | undefined> = withFfprobeSlot(() =>
 		probeMediaDurationSeconds(filePath)
 	)
 		.then((durationSeconds) => {
 			// Failures are not cached: a timeout or missing ffprobe must not suppress
 			// retries for the full successful-probe TTL.
-			if (durationSeconds === undefined) {
-				return undefined
+			if (durationSeconds !== undefined) {
+				setDurationCacheEntry(filePath, { mtime, size, durationSeconds, cachedAt: Date.now() })
 			}
-			const probe: MediaProbe = {
-				durationSeconds,
-				lastFrameBlack: withFrameProbeSlot(() => probeLastFrameBlack(filePath))
-			}
-			setDurationCacheEntry(filePath, { ...probe, mtime, size, cachedAt: Date.now() })
-			return probe
+			return durationSeconds
 		})
 		.finally(() => {
 			if (inFlightDurationProbes.get(filePath)?.promise === probePromise) {
@@ -871,7 +908,7 @@ export async function probeRelativeMediaDurationSeconds(
 	} catch {
 		return undefined
 	}
-	return (await probeDurationCached(absolute, stats.mtimeMs, stats.size))?.durationSeconds
+	return probeDurationCached(absolute, stats.mtimeMs, stats.size)
 }
 
 export interface RundownMediaListing {
@@ -942,15 +979,18 @@ export async function listRundownMedia(
 
 	const files: MediaFileEntry[] = await Promise.all(
 		fileInfos.map(async (info) => {
-			const probe = await probeDurationCached(info.filePath, info.mtime, info.size)
-			const lastFrameBlack = await probe?.lastFrameBlack
+			const durationSeconds = await probeDurationCached(info.filePath, info.mtime, info.size)
+			const lastFrameBlack =
+				durationSeconds !== undefined
+					? peekLastFrameBlack(info.filePath, info.mtime, info.size)
+					: undefined
 
 			return {
 				name: info.name,
 				path: info.relativePath,
 				size: info.size,
 				mtime: info.mtime,
-				durationSeconds: probe?.durationSeconds,
+				durationSeconds,
 				...(lastFrameBlack ? { lastFrameBlack: true } : {})
 			}
 		})
