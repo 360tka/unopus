@@ -465,6 +465,8 @@ type FrameCheckEntry = {
 	mtime: number
 	size: number
 	done: boolean
+	/** When a failed check (no result) finished — retried after FRAME_CHECK_RETRY_MS. */
+	failedAt?: number
 	black?: boolean
 }
 
@@ -477,6 +479,7 @@ const inFlightDurationProbes = new Map<string, InFlightDurationProbe>()
  * duration never restarts a decode. Only the rundown listing starts these.
  */
 const frameChecks = new Map<string, FrameCheckEntry>()
+const FRAME_CHECK_RETRY_MS = 5 * 60 * 1000
 
 /**
  * Concurrency-limited runner: waits in a queue when `limit` runs are active.
@@ -562,7 +565,8 @@ function pruneDurationCache(liveFilePaths: Set<string>, folderPath: string): voi
 		}
 	}
 	for (const key of frameChecks.keys()) {
-		if (key.startsWith(folderRoot) && !liveFilePaths.has(key)) {
+		// Direct children only: a nested override folder (`show/day`) keeps its results.
+		if (path.dirname(key) === path.resolve(folderPath) && !liveFilePaths.has(key)) {
 			frameChecks.delete(key)
 		}
 	}
@@ -575,7 +579,9 @@ function pruneDurationCache(liveFilePaths: Set<string>, folderPath: string): voi
  */
 function peekLastFrameBlack(filePath: string, mtime: number, size: number): boolean | undefined {
 	const existing = frameChecks.get(filePath)
-	if (existing && existing.mtime === mtime && existing.size === size) {
+	const retryFailed =
+		existing?.failedAt !== undefined && Date.now() - existing.failedAt > FRAME_CHECK_RETRY_MS
+	if (existing && existing.mtime === mtime && existing.size === size && !retryFailed) {
 		return existing.black
 	}
 	const entry: FrameCheckEntry = { mtime, size, done: false }
@@ -587,14 +593,16 @@ function peekLastFrameBlack(filePath: string, mtime: number, size: number): bool
 			if (candidate.done) frameChecks.delete(key)
 		}
 	}
-	// shortcut: a failed/timed-out decode is not retried until the file changes.
+	// A failed/timed-out decode (no result) is retried by a listing after FRAME_CHECK_RETRY_MS.
 	void withFrameProbeSlot(() => probeLastFrameBlack(filePath)).then(
 		(black) => {
 			entry.black = black
 			entry.done = true
+			if (black === undefined) entry.failedAt = Date.now()
 		},
 		() => {
 			entry.done = true
+			entry.failedAt = Date.now()
 		}
 	)
 	return undefined
