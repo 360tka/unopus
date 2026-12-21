@@ -443,6 +443,7 @@ export function resolveMediaAbsolutePath(relativePath: string): string {
 
 const FFPROBE_TIMEOUT_MS = 10_000
 const FFPROBE_CONCURRENCY = 4
+const FRAME_PROBE_CONCURRENCY = 2
 const DURATION_CACHE_MAX = 512
 const DURATION_CACHE_TTL_MS = 30 * 60 * 1000
 
@@ -459,35 +460,56 @@ type InFlightDurationProbe = {
 	promise: Promise<number | undefined>
 }
 
+/** Last-frame check for one file version; `black` is set once the decode settles. */
+type FrameCheckEntry = {
+	mtime: number
+	size: number
+	done: boolean
+	/** When a failed check (no result) finished — retried after FRAME_CHECK_RETRY_MS. */
+	failedAt?: number
+	black?: boolean
+}
+
 /** Cache probed durations across listRundownMedia polls (keyed by resolved absolute path). */
 const durationSecondsCache = new Map<string, DurationCacheEntry>()
 /** In-flight probes so overlapping polls reuse the same ffprobe only for the same file stats. */
 const inFlightDurationProbes = new Map<string, InFlightDurationProbe>()
-
-let activeProbeCount = 0
-const probeWaitQueue: Array<() => void> = []
+/**
+ * Last-frame checks keyed by path, independent of the duration cache so evicting a
+ * duration never restarts a decode. Only the rundown listing starts these.
+ */
+const frameChecks = new Map<string, FrameCheckEntry>()
+const FRAME_CHECK_RETRY_MS = 5 * 60 * 1000
 
 /**
- * Execute an ffprobe operation with concurrency limiting.
- * Waits in queue if max concurrent probes are already running.
+ * Concurrency-limited runner: waits in a queue when `limit` runs are active.
  */
-async function withFfprobeSlot<T>(run: () => Promise<T>): Promise<T> {
-	if (activeProbeCount >= FFPROBE_CONCURRENCY) {
-		await new Promise<void>((resolve) => {
-			probeWaitQueue.push(resolve)
-		})
-	}
-	activeProbeCount++
-	try {
-		return await run()
-	} finally {
-		activeProbeCount--
-		const next = probeWaitQueue.shift()
-		if (next) {
-			next()
+function createSlotPool(limit: number) {
+	let active = 0
+	const waitQueue: Array<() => void> = []
+	return async function withSlot<T>(run: () => Promise<T>): Promise<T> {
+		if (active >= limit) {
+			await new Promise<void>((resolve) => {
+				waitQueue.push(resolve)
+			})
+		}
+		active++
+		try {
+			return await run()
+		} finally {
+			active--
+			const next = waitQueue.shift()
+			if (next) {
+				next()
+			}
 		}
 	}
 }
+
+/** ffprobe duration probes. */
+const withFfprobeSlot = createSlotPool(FFPROBE_CONCURRENCY)
+/** ffmpeg last-frame decodes — own pool so slow decodes never queue duration probes. */
+const withFrameProbeSlot = createSlotPool(FRAME_PROBE_CONCURRENCY)
 
 /**
  * Add or update a duration cache entry using LRU eviction.
@@ -542,6 +564,48 @@ function pruneDurationCache(liveFilePaths: Set<string>, folderPath: string): voi
 			durationSecondsCache.delete(key)
 		}
 	}
+	for (const key of frameChecks.keys()) {
+		// Direct children only: a nested override folder (`show/day`) keeps its results.
+		if (path.dirname(key) === path.resolve(folderPath) && !liveFilePaths.has(key)) {
+			frameChecks.delete(key)
+		}
+	}
+}
+
+/**
+ * Non-blocking last-frame classification: returns the finished result for this
+ * file version, else starts the decode (once) and returns undefined — a later
+ * listing poll picks the result up, so the picker never waits on ffmpeg.
+ */
+function peekLastFrameBlack(filePath: string, mtime: number, size: number): boolean | undefined {
+	const existing = frameChecks.get(filePath)
+	const retryFailed =
+		existing?.failedAt !== undefined && Date.now() - existing.failedAt > FRAME_CHECK_RETRY_MS
+	if (existing && existing.mtime === mtime && existing.size === size && !retryFailed) {
+		return existing.black
+	}
+	const entry: FrameCheckEntry = { mtime, size, done: false }
+	frameChecks.set(filePath, entry)
+	if (frameChecks.size > DURATION_CACHE_MAX) {
+		// Oldest first; skip running decodes so they are never started twice.
+		for (const [key, candidate] of frameChecks) {
+			if (frameChecks.size <= DURATION_CACHE_MAX) break
+			if (candidate.done) frameChecks.delete(key)
+		}
+	}
+	// A failed/timed-out decode (no result) is retried by a listing after FRAME_CHECK_RETRY_MS.
+	void withFrameProbeSlot(() => probeLastFrameBlack(filePath)).then(
+		(black) => {
+			entry.black = black
+			entry.done = true
+			if (black === undefined) entry.failedAt = Date.now()
+		},
+		() => {
+			entry.done = true
+			entry.failedAt = Date.now()
+		}
+	)
+	return undefined
 }
 
 /**
@@ -569,12 +633,7 @@ async function probeDurationCached(
 			// Failures are not cached: a timeout or missing ffprobe must not suppress
 			// retries for the full successful-probe TTL.
 			if (durationSeconds !== undefined) {
-				setDurationCacheEntry(filePath, {
-					mtime,
-					size,
-					durationSeconds,
-					cachedAt: Date.now()
-				})
+				setDurationCacheEntry(filePath, { mtime, size, durationSeconds, cachedAt: Date.now() })
 			}
 			return durationSeconds
 		})
@@ -661,6 +720,98 @@ function parseFfprobeFrameRate(rateStr: string | undefined): number | undefined 
 		return undefined
 	}
 	return num / den
+}
+
+const LAST_FRAME_PROBE_WIDTH = 32
+const LAST_FRAME_PROBE_HEIGHT = 18
+const LAST_FRAME_PROBE_BYTES = LAST_FRAME_PROBE_WIDTH * LAST_FRAME_PROBE_HEIGHT * 4
+/** Max premultiplied 8-bit channel value still counted as black (limited-range noise). */
+const BLACK_CHANNEL_MAX = 16
+/** Mean alpha a frame needs to count as opaque — a half-transparent black still shows the layer below. */
+const OPAQUE_ALPHA_MIN = 250
+
+/**
+ * True when an RGBA frame is opaque black: near-opaque and no visible pixel
+ * brighter than {@link BLACK_CHANNEL_MAX}. A transparent frame is not black. It
+ * shows the layers below. An opaque black last frame is held by Caspar after a
+ * non-looping clip ends and covers everything below it (bg_loop / pod on the LED).
+ */
+export function isOpaqueBlackFrame(rgba: Uint8Array): boolean {
+	const pixels = rgba.length / 4
+	if (pixels === 0) {
+		return false
+	}
+	let alphaSum = 0
+	for (let i = 0; i < rgba.length; i += 4) {
+		const alpha = rgba[i + 3]
+		alphaSum += alpha
+		if ((Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) * alpha) / 255 > BLACK_CHANNEL_MAX) {
+			return false
+		}
+	}
+	return alphaSum / pixels >= OPAQUE_ALPHA_MIN
+}
+
+/**
+ * Decode the last video frame (downscaled) with ffmpeg and check it for opaque
+ * black. Undefined when ffmpeg is missing, the file has no video, or decoding fails.
+ */
+export async function probeLastFrameBlack(absolutePath: string): Promise<boolean | undefined> {
+	if (/\.wav$/i.test(absolutePath) || !PROBABLE_MEDIA_EXTENSIONS.test(absolutePath)) {
+		return undefined
+	}
+
+	return new Promise((resolve) => {
+		let settled = false
+		// Only the last frame matters — keep a tail of that size, not the whole decode.
+		let tail = Buffer.alloc(0)
+		const child = spawn(
+			'ffmpeg',
+			[
+				'-v',
+				'error',
+				'-sseof',
+				'-1',
+				'-i',
+				absolutePath,
+				'-an',
+				'-vf',
+				`scale=${LAST_FRAME_PROBE_WIDTH}:${LAST_FRAME_PROBE_HEIGHT},format=rgba`,
+				'-f',
+				'rawvideo',
+				'pipe:1'
+			],
+			{ stdio: ['ignore', 'pipe', 'ignore'] }
+		)
+		const finish = (value: boolean | undefined) => {
+			if (settled) {
+				return
+			}
+			settled = true
+			clearTimeout(timer)
+			resolve(value)
+		}
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL')
+			finish(undefined)
+		}, FFPROBE_TIMEOUT_MS)
+
+		child.stdout.on('data', (chunk: Buffer) => {
+			tail = Buffer.concat([tail, chunk])
+			if (tail.length > LAST_FRAME_PROBE_BYTES) {
+				tail = tail.subarray(tail.length - LAST_FRAME_PROBE_BYTES)
+			}
+		})
+		// ENOENT when ffmpeg is missing; never touches ffprobeAvailability.
+		child.on('error', () => finish(undefined))
+		child.on('close', (code) => {
+			if (code !== 0 || tail.length < LAST_FRAME_PROBE_BYTES) {
+				finish(undefined)
+				return
+			}
+			finish(isOpaqueBlackFrame(tail))
+		})
+	})
 }
 
 let ffprobeAvailability: Promise<boolean> | undefined
@@ -839,13 +990,18 @@ export async function listRundownMedia(
 	const files: MediaFileEntry[] = await Promise.all(
 		fileInfos.map(async (info) => {
 			const durationSeconds = await probeDurationCached(info.filePath, info.mtime, info.size)
+			const lastFrameBlack =
+				durationSeconds !== undefined
+					? peekLastFrameBlack(info.filePath, info.mtime, info.size)
+					: undefined
 
 			return {
 				name: info.name,
 				path: info.relativePath,
 				size: info.size,
 				mtime: info.mtime,
-				durationSeconds
+				durationSeconds,
+				...(lastFrameBlack ? { lastFrameBlack: true } : {})
 			}
 		})
 	)
