@@ -19,10 +19,11 @@ function formatMediaOptionLabel(file: MediaFileEntry): string {
 		const reason = file.reason?.trim()
 		statusText = reason ? `not confirmed: ${reason}` : 'not confirmed'
 	}
+	const blackWarning = file.lastFrameBlack ? ' ⚠ ends on black frame' : ''
 	if (file.durationSeconds) {
-		return `${file.name} (${formatSecondsClock(roundDurationSecondsForDisplay(file.durationSeconds))}) (${statusText})`
+		return `${file.name} (${formatSecondsClock(roundDurationSecondsForDisplay(file.durationSeconds))}) (${statusText})${blackWarning}`
 	}
-	return `${file.name} (${statusText})`
+	return `${file.name} (${statusText})${blackWarning}`
 }
 
 export function MediaPickerField({
@@ -258,6 +259,11 @@ export function MediaPickerField({
 			)}
 			{onDurationSeconds && probing ? (
 				<Form.Text className="d-block mt-1 text-muted">Measuring clip duration…</Form.Text>
+			) : null}
+			{files.find((f) => f.path === value)?.lastFrameBlack ? (
+				<Form.Text className="text-warning d-block mt-1">
+					This clip's last frame is black. Sofie holds one frame early, but a longer black tail will still show on air — check the export.
+				</Form.Text>
 			) : null}
 			{nearDuplicates.length > 0 ? (
 				<Form.Text className="text-warning d-block mt-1">

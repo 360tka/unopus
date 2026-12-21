@@ -446,17 +446,22 @@ const FFPROBE_CONCURRENCY = 4
 const DURATION_CACHE_MAX = 512
 const DURATION_CACHE_TTL_MS = 30 * 60 * 1000
 
-type DurationCacheEntry = {
+type MediaProbe = {
+	durationSeconds: number
+	/** True when the last video frame is opaque black (see {@link isOpaqueBlackFrame}). */
+	lastFrameBlack?: boolean
+}
+
+type DurationCacheEntry = MediaProbe & {
 	mtime: number
 	size: number
-	durationSeconds: number
 	cachedAt: number
 }
 
 type InFlightDurationProbe = {
 	mtime: number
 	size: number
-	promise: Promise<number | undefined>
+	promise: Promise<MediaProbe | undefined>
 }
 
 /** Cache probed durations across listRundownMedia polls (keyed by resolved absolute path). */
@@ -551,10 +556,10 @@ async function probeDurationCached(
 	filePath: string,
 	mtime: number,
 	size: number
-): Promise<number | undefined> {
+): Promise<MediaProbe | undefined> {
 	const cached = readDurationCacheEntry(filePath, mtime, size)
 	if (cached) {
-		return cached.durationSeconds
+		return cached
 	}
 
 	const existing = inFlightDurationProbes.get(filePath)
@@ -562,21 +567,20 @@ async function probeDurationCached(
 		return existing.promise
 	}
 
-	const probePromise: Promise<number | undefined> = withFfprobeSlot(() =>
-		probeMediaDurationSeconds(filePath)
-	)
-		.then((durationSeconds) => {
+	const probePromise: Promise<MediaProbe | undefined> = withFfprobeSlot(async () => {
+		const durationSeconds = await probeMediaDurationSeconds(filePath)
+		if (durationSeconds === undefined) {
+			return undefined
+		}
+		return { durationSeconds, lastFrameBlack: await probeLastFrameBlack(filePath) }
+	})
+		.then((probe) => {
 			// Failures are not cached: a timeout or missing ffprobe must not suppress
 			// retries for the full successful-probe TTL.
-			if (durationSeconds !== undefined) {
-				setDurationCacheEntry(filePath, {
-					mtime,
-					size,
-					durationSeconds,
-					cachedAt: Date.now()
-				})
+			if (probe !== undefined) {
+				setDurationCacheEntry(filePath, { ...probe, mtime, size, cachedAt: Date.now() })
 			}
-			return durationSeconds
+			return probe
 		})
 		.finally(() => {
 			if (inFlightDurationProbes.get(filePath)?.promise === probePromise) {
@@ -661,6 +665,93 @@ function parseFfprobeFrameRate(rateStr: string | undefined): number | undefined 
 		return undefined
 	}
 	return num / den
+}
+
+const LAST_FRAME_PROBE_WIDTH = 32
+const LAST_FRAME_PROBE_HEIGHT = 18
+const LAST_FRAME_PROBE_BYTES = LAST_FRAME_PROBE_WIDTH * LAST_FRAME_PROBE_HEIGHT * 4
+/** Max premultiplied 8-bit channel value still counted as black (limited-range noise). */
+const BLACK_CHANNEL_MAX = 16
+
+/**
+ * True when an RGBA frame is opaque black: mostly opaque and no visible pixel
+ * brighter than {@link BLACK_CHANNEL_MAX}. A transparent frame is not black. It
+ * shows the layers below. An opaque black last frame is held by Caspar after a
+ * non-looping clip ends and covers everything below it (bg_loop / pod on the LED).
+ */
+export function isOpaqueBlackFrame(rgba: Uint8Array): boolean {
+	const pixels = rgba.length / 4
+	if (pixels === 0) {
+		return false
+	}
+	let alphaSum = 0
+	for (let i = 0; i < rgba.length; i += 4) {
+		const alpha = rgba[i + 3]
+		alphaSum += alpha
+		if ((Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) * alpha) / 255 > BLACK_CHANNEL_MAX) {
+			return false
+		}
+	}
+	return alphaSum / pixels >= 128
+}
+
+/**
+ * Decode the last video frame (downscaled) with ffmpeg and check it for opaque
+ * black. Undefined when ffmpeg is missing, the file has no video, or decoding fails.
+ */
+export async function probeLastFrameBlack(absolutePath: string): Promise<boolean | undefined> {
+	if (/\.wav$/i.test(absolutePath) || !PROBABLE_MEDIA_EXTENSIONS.test(absolutePath)) {
+		return undefined
+	}
+
+	return new Promise((resolve) => {
+		let settled = false
+		const chunks: Buffer[] = []
+		const child = spawn(
+			'ffmpeg',
+			[
+				'-v',
+				'error',
+				'-sseof',
+				'-1',
+				'-i',
+				absolutePath,
+				'-an',
+				'-vf',
+				`scale=${LAST_FRAME_PROBE_WIDTH}:${LAST_FRAME_PROBE_HEIGHT},format=rgba`,
+				'-f',
+				'rawvideo',
+				'pipe:1'
+			],
+			{ stdio: ['ignore', 'pipe', 'ignore'] }
+		)
+		const finish = (value: boolean | undefined) => {
+			if (settled) {
+				return
+			}
+			settled = true
+			clearTimeout(timer)
+			resolve(value)
+		}
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL')
+			finish(undefined)
+		}, FFPROBE_TIMEOUT_MS)
+
+		child.stdout.on('data', (chunk: Buffer) => {
+			chunks.push(chunk)
+		})
+		// ENOENT when ffmpeg is missing; never touches ffprobeAvailability.
+		child.on('error', () => finish(undefined))
+		child.on('close', (code) => {
+			const out = Buffer.concat(chunks)
+			if (code !== 0 || out.length < LAST_FRAME_PROBE_BYTES) {
+				finish(undefined)
+				return
+			}
+			finish(isOpaqueBlackFrame(out.subarray(out.length - LAST_FRAME_PROBE_BYTES)))
+		})
+	})
 }
 
 let ffprobeAvailability: Promise<boolean> | undefined
@@ -767,7 +858,7 @@ export async function probeRelativeMediaDurationSeconds(
 	} catch {
 		return undefined
 	}
-	return probeDurationCached(absolute, stats.mtimeMs, stats.size)
+	return (await probeDurationCached(absolute, stats.mtimeMs, stats.size))?.durationSeconds
 }
 
 export interface RundownMediaListing {
@@ -838,14 +929,15 @@ export async function listRundownMedia(
 
 	const files: MediaFileEntry[] = await Promise.all(
 		fileInfos.map(async (info) => {
-			const durationSeconds = await probeDurationCached(info.filePath, info.mtime, info.size)
+			const probe = await probeDurationCached(info.filePath, info.mtime, info.size)
 
 			return {
 				name: info.name,
 				path: info.relativePath,
 				size: info.size,
 				mtime: info.mtime,
-				durationSeconds
+				durationSeconds: probe?.durationSeconds,
+				...(probe?.lastFrameBlack ? { lastFrameBlack: true } : {})
 			}
 		})
 	)
