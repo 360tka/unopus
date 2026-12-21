@@ -619,9 +619,7 @@ async function handleCreatePiece(payload: MutationPieceCreate, io?: Server, edit
 
 		if (result) {
 			try {
-				await syncStoryDurationsForPart(result.partId, {
-					editorScriptCps: editor?.scriptCps
-				})
+				await syncStoryDurationsForPart(result.partId)
 				if (io) broadcastStoryDurationSync(io, result.partId)
 			} catch (error) {
 				console.error('Failed to sync story durations for part', result.partId, error)
@@ -673,9 +671,7 @@ async function handleUpdatePiece(payload: MutationPieceUpdate, io?: Server, edit
 
 		if (result) {
 			try {
-				await syncStoryDurationsForPart(result.partId, {
-					editorScriptCps: editor?.scriptCps
-				})
+				await syncStoryDurationsForPart(result.partId)
 				if (io) broadcastStoryDurationSync(io, result.partId)
 			} catch (error) {
 				console.error('Failed to sync story durations for part', result.partId, error)

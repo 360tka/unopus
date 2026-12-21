@@ -10,6 +10,7 @@ import {
 import { friendlyLabel } from '~/util/fieldLabels'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { updateMyProfile } from '~/store/auth'
+import { refreshPresenters } from '~/hooks/useRundownScriptCps'
 
 const LISTED_SCRIPT_ROW_TEXT_SCALES = [1, 1.25, 1.5, 1.75, 2]
 
@@ -38,6 +39,7 @@ function ProfileSettingsPage() {
 	const [scriptRowTextScale, setScriptRowTextScale] = useState(
 		resolveScriptRowTextScale(user?.scriptRowTextScale)
 	)
+	const isPresenter = user?.role === 'presenter'
 	const [saved, setSaved] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 
@@ -67,12 +69,16 @@ function ProfileSettingsPage() {
 		try {
 			await dispatch(
 				updateMyProfile({
-					scriptCps: useSiteDefault ? null : normalizeScriptCps(scriptCps),
+					// Only presenters read scripts on air; others keep their stored value untouched.
+					...(isPresenter
+						? { scriptCps: useSiteDefault ? null : normalizeScriptCps(scriptCps) }
+						: {}),
 					scriptRowTextMode: useSiteExcerptDefault ? null : scriptRowTextMode,
 					scriptRowTextScale: scriptRowTextScale === 1 ? null : scriptRowTextScale
 				})
 			).unwrap()
 			setSaved(true)
+			if (isPresenter) void refreshPresenters()
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Failed to save profile')
 		}
@@ -93,6 +99,7 @@ function ProfileSettingsPage() {
 			{saved && <Alert variant="success">Profile saved.</Alert>}
 
 			<Form onSubmit={onSubmit} className="mt-3" style={{ maxWidth: '28rem' }}>
+				{isPresenter && (
 				<Form.Group className="mb-3">
 					<Form.Label htmlFor="profile-script-cps">{friendlyLabel('scriptCps')}</Form.Label>
 					<Form.Check
@@ -114,10 +121,11 @@ function ProfileSettingsPage() {
 						onChange={(e) => setScriptCps(Number(e.target.value))}
 					/>
 					<Form.Text className="text-muted">
-						Your personal reading speed for script → mm:ss estimates (5–40). Stored on your
-						user account and used when you edit rundowns.
+						Your reading speed (5–40). Every rundown you present shows script times at this
+						speed, for everyone.
 					</Form.Text>
 				</Form.Group>
+				)}
 
 				<Form.Group className="mb-3">
 					<Form.Label htmlFor="profile-script-excerpt">

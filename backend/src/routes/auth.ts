@@ -8,6 +8,7 @@ import {
 	deleteSession,
 	DuplicateUsernameError,
 	getUserFromSession,
+	listPresenters,
 	listUsers,
 	parseSessionCookie,
 	updateUser,
@@ -196,6 +197,14 @@ export function registerAuthRoutes(app: Application): void {
 		sendJson(res, 200, { user: publicUser(updated) })
 	})
 
+	// Any signed-in user: the rundown presenter picker and shared reading time need it.
+	app.get('/api/presenters', (req: Request, res: Response) => {
+		if (!requireAuth(req, res)) {
+			return
+		}
+		sendJson(res, 200, { presenters: listPresenters() })
+	})
+
 	app.get('/api/auth/users', (req: Request, res: Response) => {
 		if (!requireAdmin(req, res)) {
 			return
@@ -226,7 +235,7 @@ export function registerAuthRoutes(app: Application): void {
 			return
 		}
 		if (!isValidUserRole(body.role)) {
-			sendJson(res, 400, { error: 'role must be viewer, editor, or admin' })
+			sendJson(res, 400, { error: 'role must be viewer, editor, presenter, or admin' })
 			return
 		}
 
@@ -267,7 +276,7 @@ export function registerAuthRoutes(app: Application): void {
 			active?: boolean
 		}
 		if (body.role !== undefined && !isValidUserRole(body.role)) {
-			sendJson(res, 400, { error: 'role must be viewer, editor, or admin' })
+			sendJson(res, 400, { error: 'role must be viewer, editor, presenter, or admin' })
 			return
 		}
 		if (body.active !== undefined && typeof body.active !== 'boolean') {
