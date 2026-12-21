@@ -110,7 +110,7 @@ export async function sendRundownDiffToCore(
 		// The rundown was synced and still should be synced (so we send an update to core)
 		const released = await enqueueCoreSend(async () => {
 			if (rundownPublishMustDefer(newDocument.id)) {
-				markRundownRepublishPending(newDocument.id)
+				markRundownRepublishPending(newDocument.id, options?.updateOnly)
 				return { result: undefined, released: [] as string[] }
 			}
 			const seqAtPreparation = currentDependencySeq()
@@ -127,7 +127,7 @@ export async function sendRundownDiffToCore(
 				try {
 					result = await coreHandler.core.coreMethods.dataRundownCreate(mutated)
 				} catch {
-					markRundownRepublishPending(newDocument.id)
+					markRundownRepublishPending(newDocument.id, options?.updateOnly)
 					throw updateError
 				}
 			}
