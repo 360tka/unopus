@@ -583,7 +583,18 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 
 		if (updateError) returnedError = updateError
 
-		// New presenter = new CPS: recompute stored script times before Core gets the update.
+		// Publish the save right away, from the snapshot it just wrote — the same ordering as
+		// any other save, so sync on/off and deletes reconcile exactly as before.
+		if (document && 'id' in document && result) {
+			try {
+				await sendRundownDiffToCore(document, result)
+			} catch (error) {
+				console.error(error)
+				returnedError = error
+			}
+		}
+
+		// New presenter = new CPS: recompute stored script times, then push them to Core.
 		// Any save that carries presenterId also recomputes, so re-saving retries a failed resync.
 		if (
 			document &&
@@ -594,25 +605,14 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 		) {
 			try {
 				await resyncRundownStoryDurations(result.id, io)
+				// The resync took a while: send the rundown as it is now. (current, current) can
+				// only update a still-synced rundown — never create or delete; a rundown that
+				// was deleted or unsynced meanwhile is left to the save/delete that did it.
+				const { result: current, error: readError } = await mutations.readOne(result.id)
+				if (current) await sendRundownDiffToCore(current, current)
+				else if (readError && !/not found/i.test(readError.message)) throw readError
 			} catch (error) {
 				console.error('Failed to resync story durations after presenter change', error)
-				returnedError = error
-			}
-		}
-
-		// The resync above can take a while, so publish the rundown as it is now, never the
-		// snapshot captured before the wait: a later save may have renamed/retimed it (send the
-		// newer metadata), flipped sync (that save owns the Core add/remove) or deleted it
-		// (nothing to publish).
-		const current = result ? (await mutations.readOne(result.id)).result : undefined
-		// Same eligibility test as sendRundownDiffToCore: a template never syncs.
-		const syncsToCore = (r: Rundown) => Boolean(r.sync && !r.isTemplate)
-		const syncFlippedMeanwhile = Boolean(current && result && syncsToCore(current) !== syncsToCore(result))
-		if (document && 'id' in document && current && !syncFlippedMeanwhile) {
-			try {
-				await sendRundownDiffToCore(document, current)
-			} catch (error) {
-				console.error(error)
 				returnedError = error
 			}
 		}
