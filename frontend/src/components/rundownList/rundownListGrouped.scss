@@ -1,3 +1,14 @@
+// Day groups flow 1 2 / 3 4 (or 3 across) when the page is wide enough.
+.rundown-list-grouped {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+	column-gap: 1.5rem;
+
+	&__wide {
+		grid-column: 1 / -1;
+	}
+}
+
 .rundown-empty-state {
 	text-align: center;
 	padding: 3rem 1rem;
