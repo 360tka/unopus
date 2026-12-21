@@ -443,6 +443,7 @@ export function resolveMediaAbsolutePath(relativePath: string): string {
 
 const FFPROBE_TIMEOUT_MS = 10_000
 const FFPROBE_CONCURRENCY = 4
+const FRAME_PROBE_CONCURRENCY = 2
 const DURATION_CACHE_MAX = 512
 const DURATION_CACHE_TTL_MS = 30 * 60 * 1000
 
@@ -472,30 +473,35 @@ const durationSecondsCache = new Map<string, DurationCacheEntry>()
 /** In-flight probes so overlapping polls reuse the same ffprobe only for the same file stats. */
 const inFlightDurationProbes = new Map<string, InFlightDurationProbe>()
 
-let activeProbeCount = 0
-const probeWaitQueue: Array<() => void> = []
-
 /**
- * Execute an ffprobe operation with concurrency limiting.
- * Waits in queue if max concurrent probes are already running.
+ * Concurrency-limited runner: waits in a queue when `limit` runs are active.
  */
-async function withFfprobeSlot<T>(run: () => Promise<T>): Promise<T> {
-	if (activeProbeCount >= FFPROBE_CONCURRENCY) {
-		await new Promise<void>((resolve) => {
-			probeWaitQueue.push(resolve)
-		})
-	}
-	activeProbeCount++
-	try {
-		return await run()
-	} finally {
-		activeProbeCount--
-		const next = probeWaitQueue.shift()
-		if (next) {
-			next()
+function createSlotPool(limit: number) {
+	let active = 0
+	const waitQueue: Array<() => void> = []
+	return async function withSlot<T>(run: () => Promise<T>): Promise<T> {
+		if (active >= limit) {
+			await new Promise<void>((resolve) => {
+				waitQueue.push(resolve)
+			})
+		}
+		active++
+		try {
+			return await run()
+		} finally {
+			active--
+			const next = waitQueue.shift()
+			if (next) {
+				next()
+			}
 		}
 	}
 }
+
+/** ffprobe duration probes. */
+const withFfprobeSlot = createSlotPool(FFPROBE_CONCURRENCY)
+/** ffmpeg last-frame decodes — own pool so slow decodes never queue duration probes. */
+const withFrameProbeSlot = createSlotPool(FRAME_PROBE_CONCURRENCY)
 
 /**
  * Add or update a duration cache entry using LRU eviction.
@@ -581,7 +587,7 @@ async function probeDurationCached(
 			}
 			const probe: MediaProbe = {
 				durationSeconds,
-				lastFrameBlack: withFfprobeSlot(() => probeLastFrameBlack(filePath))
+				lastFrameBlack: withFrameProbeSlot(() => probeLastFrameBlack(filePath))
 			}
 			setDurationCacheEntry(filePath, { ...probe, mtime, size, cachedAt: Date.now() })
 			return probe
