@@ -600,15 +600,17 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 			}
 		}
 
-		// The resync above can take a while: if a later save flipped sync meanwhile, that save
-		// owns the Core add/remove — publishing this older snapshot could undo it.
+		// The resync above can take a while, so publish the rundown as it is now, never the
+		// snapshot captured before the wait: a later save may have renamed/retimed it (send the
+		// newer metadata), flipped sync (that save owns the Core add/remove) or deleted it
+		// (nothing to publish).
 		const current = result ? (await mutations.readOne(result.id)).result : undefined
 		// Same eligibility test as sendRundownDiffToCore: a template never syncs.
 		const syncsToCore = (r: Rundown) => Boolean(r.sync && !r.isTemplate)
 		const syncFlippedMeanwhile = Boolean(current && result && syncsToCore(current) !== syncsToCore(result))
-		if (document && 'id' in document && result && !syncFlippedMeanwhile) {
+		if (document && 'id' in document && current && !syncFlippedMeanwhile) {
 			try {
-				await sendRundownDiffToCore(document, result)
+				await sendRundownDiffToCore(document, current)
 			} catch (error) {
 				console.error(error)
 				returnedError = error
