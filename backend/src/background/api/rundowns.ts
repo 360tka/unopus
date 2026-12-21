@@ -664,9 +664,35 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 /** Recompute and broadcast stored story/piece durations for every part of a rundown. */
 async function resyncRundownStoryDurations(rundownId: string, io?: Server): Promise<void> {
 	const partIds = db.prepare(`SELECT id FROM parts WHERE rundownId = ?`).all(rundownId) as Array<{ id: string }>
+	let firstError: unknown
+	// Keep going past a failing part so one bad story doesn't strand the rest on the old CPS.
 	for (const { id } of partIds) {
-		await syncStoryDurationsForPart(id)
-		if (io) broadcastStoryDurationSync(io, id)
+		try {
+			await syncStoryDurationsForPart(id)
+			if (io) broadcastStoryDurationSync(io, id)
+		} catch (error) {
+			firstError ??= error
+		}
+	}
+	if (firstError) throw firstError
+}
+
+/**
+ * A presenter's reading speed (or role) changed: recompute every rundown they
+ * present and resend it to Core so on-air times match the editor.
+ */
+export async function resyncRundownsForPresenter(userId: string, io?: Server): Promise<void> {
+	const rows = db
+		.prepare(`SELECT document FROM rundowns WHERE json_extract(document, '$.presenterId') = ?`)
+		.all(userId) as Array<{ document: string }>
+	for (const row of rows) {
+		const rundown = JSON.parse(row.document) as Rundown
+		try {
+			await resyncRundownStoryDurations(rundown.id, io)
+			await sendRundownDiffToCore(rundown, rundown)
+		} catch (error) {
+			console.error(`Failed to resync rundown ${rundown.id} after presenter change`, error)
+		}
 	}
 }
 

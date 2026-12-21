@@ -14,6 +14,8 @@ import {
 	updateUser,
 	updateUserProfile
 } from '../background/auth/authStore'
+import { resyncRundownsForPresenter } from '../background/api/rundowns'
+import { getSocketIO } from '../background/socket'
 import type { SessionUser, UserRole, UserTheme } from '../background/auth/types'
 import {
 	isScriptRowTextMode,
@@ -37,6 +39,18 @@ function publicUser(user: SessionUser) {
 		scriptRowTextScale: user.scriptRowTextScale ?? null,
 		theme: user.theme ?? null
 	}
+}
+
+/**
+ * Presenter list or a presenter's CPS changed: every client refetches presenters,
+ * and that presenter's rundowns get recomputed (fire-and-forget; errors logged).
+ */
+function notifyPresenterChanged(userId: string): void {
+	const io = getSocketIO()
+	io?.emit('presenters:changed')
+	void resyncRundownsForPresenter(userId, io).catch((error) =>
+		console.error('Presenter resync failed', error)
+	)
 }
 
 /**
@@ -194,6 +208,9 @@ export function registerAuthRoutes(app: Application): void {
 			sendJson(res, 400, { error: 'Invalid profile update' })
 			return
 		}
+		if (updated.role === 'presenter' && body.scriptCps !== undefined) {
+			notifyPresenterChanged(updated.id)
+		}
 		sendJson(res, 200, { user: publicUser(updated) })
 	})
 
@@ -246,6 +263,7 @@ export function registerAuthRoutes(app: Application): void {
 				displayName: body.displayName,
 				role: body.role
 			})
+			if (user.role === 'presenter') notifyPresenterChanged(user.id)
 			sendJson(res, 201, {
 				user: {
 					id: user.id,
@@ -290,6 +308,8 @@ export function registerAuthRoutes(app: Application): void {
 			sendJson(res, 404, { error: 'User not found' })
 			return
 		}
+		// Role/name/active may add, drop or rename a presenter.
+		notifyPresenterChanged(updated.id)
 		sendJson(res, 200, {
 			user: {
 				id: updated.id,
