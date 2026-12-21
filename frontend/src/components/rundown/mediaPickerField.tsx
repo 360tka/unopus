@@ -89,7 +89,8 @@ export function MediaPickerField({
 				setError((e as Error).message)
 				setFiles([])
 			} finally {
-				if (requestId === requestIdRef.current && showInitialLoading) {
+				// Not gated on requestId: a slow first listing superseded by a poll must still unlock the picker.
+				if (showInitialLoading) {
 					setInitialLoading(false)
 				}
 			}
