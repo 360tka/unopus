@@ -21,9 +21,10 @@ function buildPreviewPayload(payload: Record<string, unknown>): Record<string, u
 	delete previewPayload.sourceEnabled
 	delete previewPayload.iluFallback
 	delete previewPayload.iluPrerendered
+	// Keep `cities` too: the bundled weather/index.html query stub reads it;
+	// gfx/pocasie ignores it and reads the expanded per-region keys.
 	if (previewPayload.cities !== undefined) {
 		Object.assign(previewPayload, expandWeatherCities(previewPayload.cities))
-		delete previewPayload.cities
 	}
 
 	const sourceText = trimSourceText(payload.source)
