@@ -227,7 +227,16 @@ const NEWS_TRANSCRIPT_MAX_POLLS = 400
  * timings on the clip (`payload.transcript`) and appends the text to the story script.
  * Rendered only when NEWS_TRANSCRIPT_URL is set on the backend.
  */
-function NewsTranscriptPanel({ path, piece }: { path: string; piece: Piece }) {
+function NewsTranscriptPanel({
+	path,
+	piece,
+	onSaved
+}: {
+	path: string
+	piece: Piece
+	/** Mirror the saved transcript into the open form so its next Save doesn't send the old one back. */
+	onSaved: (transcriptJson: string) => void
+}) {
 	const dispatch = useAppDispatch()
 	const toasts = useToasts()
 	const storePiece = useAppSelector((state) => state.pieces.pieces.find((p) => p.id === piece.id))
@@ -310,10 +319,10 @@ function NewsTranscriptPanel({ path, piece }: { path: string; piece: Piece }) {
 				words: done.words ?? []
 			}
 			const latestPiece = latestRef.current.piece
+			const transcriptJson = JSON.stringify(transcript)
 			// Payload is deep-merged on the backend: only `transcript` changes.
-			await dispatch(
-				updatePiece({ piece: { ...latestPiece, payload: { transcript: JSON.stringify(transcript) } } })
-			).unwrap()
+			await dispatch(updatePiece({ piece: { ...latestPiece, payload: { transcript: transcriptJson } } })).unwrap()
+			onSaved(transcriptJson)
 			const text = (done.text ?? '').trim()
 			const latestPart = latestRef.current.part
 			if (latestPart && text) {
@@ -366,7 +375,7 @@ function NewsTranscriptPanel({ path, piece }: { path: string; piece: Piece }) {
 			{savedState === 'stale' && (
 				<div className="text-warning">Saved transcript is out of date: the clip changed.</div>
 			)}
-			{done && savedState !== 'current' && (
+			{done && (
 				<div>
 					<Button
 						type="button"
@@ -658,6 +667,9 @@ function PayloadField({
 										<NewsTranscriptPanel
 											path={typeof field.state.value === 'string' ? field.state.value : ''}
 											piece={piece}
+											onSaved={(transcriptJson) =>
+												form.setFieldValue('payload.transcript' as 'payload', transcriptJson as never)
+											}
 										/>
 									</>
 								)}

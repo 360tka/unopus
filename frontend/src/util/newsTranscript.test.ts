@@ -39,6 +39,7 @@ describe('saved transcript', () => {
 		assert.deepEqual(parseSavedNewsTranscript(JSON.stringify(saved)), saved)
 		assert.equal(parseSavedNewsTranscript('{bad'), undefined)
 		assert.equal(parseSavedNewsTranscript('{}'), undefined)
+		assert.equal(parseSavedNewsTranscript('null'), undefined)
 		assert.equal(parseSavedNewsTranscript(undefined), undefined)
 	})
 	it('is stale when the clip was re-picked or re-cut', () => {
@@ -48,5 +49,6 @@ describe('saved transcript', () => {
 		assert.equal(savedNewsTranscriptState(saved, 'other.mov'), 'stale')
 		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 101, mtime: 5 }), 'stale')
 		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 100, mtime: 6 }), 'stale')
+		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 100 }), 'current')
 	})
 })

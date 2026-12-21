@@ -21,7 +21,7 @@ export function parseSavedNewsTranscript(value: unknown): SavedNewsTranscript | 
 	if (typeof value !== 'string' || !value) return undefined
 	try {
 		const parsed = JSON.parse(value) as SavedNewsTranscript
-		return parsed && typeof parsed.path === 'string' && Array.isArray(parsed.words) ? parsed : undefined
+		return parsed != null && typeof parsed.path === 'string' && Array.isArray(parsed.words) ? parsed : undefined
 	} catch {
 		return undefined
 	}
@@ -38,6 +38,8 @@ export function savedNewsTranscriptState(
 ): 'none' | 'current' | 'stale' {
 	if (!saved) return 'none'
 	if (saved.path !== clipPath) return 'stale'
-	if (latest && (saved.size !== latest.size || saved.mtime !== latest.mtime)) return 'stale'
+	// Missing size/mtime is unknown, not a change.
+	if (latest?.size !== undefined && latest.size !== saved.size) return 'stale'
+	if (latest?.mtime !== undefined && latest.mtime !== saved.mtime) return 'stale'
 	return 'current'
 }
