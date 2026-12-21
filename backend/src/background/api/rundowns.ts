@@ -605,6 +605,12 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 		) {
 			try {
 				await resyncRundownStoryDurations(result.id, io)
+			} catch (error) {
+				// Other parts may have committed new durations — still publish them below.
+				console.error('Failed to resync story durations after presenter change', error)
+				returnedError = error
+			}
+			try {
 				// The resync took a while: send the rundown as it is now. (current, current) can
 				// only update a still-synced rundown — never create or delete; a rundown that
 				// was deleted or unsynced meanwhile is left to the save/delete that did it.
@@ -612,8 +618,8 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 				if (current) await sendRundownDiffToCore(current, current)
 				else if (readError && !/not found/i.test(readError.message)) throw readError
 			} catch (error) {
-				console.error('Failed to resync story durations after presenter change', error)
-				returnedError = error
+				console.error('Failed to publish resynced durations', error)
+				returnedError ??= error
 			}
 		}
 
