@@ -51,7 +51,15 @@ export async function mutateRundown(rundown: Rundown): Promise<MutatedRundown> {
 	}
 }
 
-export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: Rundown) {
+/**
+ * `updateOnly`: a follow-up refresh (presenter resync) — never falls back to create, so a
+ * rundown Core removed or never received is not resurrected; a pending first sync creates it.
+ */
+export async function sendRundownDiffToCore(
+	oldDocument: Rundown,
+	newDocument: Rundown,
+	options?: { updateOnly?: boolean }
+) {
 	const wasSynced = oldDocument.sync && !oldDocument.isTemplate
 	const willSync = newDocument.sync && !newDocument.isTemplate
 
@@ -111,6 +119,7 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 			try {
 				result = await coreHandler.core.coreMethods.dataRundownUpdate(mutated)
 			} catch (updateError) {
+				if (options?.updateOnly) throw updateError
 				// Core rejects updates for rundowns it never received — a first sync
 				// deferred behind a move dependency wakes into exactly this path, and
 				// without the fallback it would fail forever. Mirrors the segment-level
@@ -615,7 +624,7 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 				// only update a still-synced rundown — never create or delete; a rundown that
 				// was deleted or unsynced meanwhile is left to the save/delete that did it.
 				const { result: current, error: readError } = await mutations.readOne(result.id)
-				if (current) await sendRundownDiffToCore(current, current)
+				if (current) await sendRundownDiffToCore(current, current, { updateOnly: true })
 				else if (readError && !/not found/i.test(readError.message)) throw readError
 			} catch (error) {
 				console.error('Failed to publish resynced durations', error)
@@ -739,12 +748,17 @@ export async function resyncRundownsForPresenter(userId: string, io?: Server): P
 	for (const { id } of rows) {
 		try {
 			await resyncRundownStoryDurations(id, io)
+		} catch (error) {
+			// Other parts may have committed new durations — still publish them below.
+			console.error(`Failed to resync rundown ${id} after presenter change`, error)
+		}
+		try {
 			// Re-read after the resync: sync may have been switched off meanwhile, and a
 			// stale "synced" snapshot would push the rundown back into Core.
 			const { result: current } = await mutations.readOne(id)
-			if (current) await sendRundownDiffToCore(current, current)
+			if (current) await sendRundownDiffToCore(current, current, { updateOnly: true })
 		} catch (error) {
-			console.error(`Failed to resync rundown ${id} after presenter change`, error)
+			console.error(`Failed to publish resynced rundown ${id}`, error)
 		}
 	}
 }
