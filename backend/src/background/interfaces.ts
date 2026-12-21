@@ -301,6 +301,8 @@ export interface MediaFileEntry {
 	mtime?: number
 	/** Unrounded probed clip duration in seconds when ffprobe succeeds. */
 	durationSeconds?: number
+	/** Last video frame is opaque black — Caspar would hold it after the clip ends. */
+	lastFrameBlack?: boolean
 	/**
 	 * Package Manager confirmation for this file on the active rundown.
 	 * `'unknown'` when Core has not evaluated this exact path yet — never inferred from local fs.

@@ -7,6 +7,7 @@ import { db } from './db.js'
 import {
 	getBundledGfxTemplatesRoot,
 	getPreviewBaseUrl,
+	isOpaqueBlackFrame,
 	listRundownMedia,
 	pickDurationSecondsFromFfprobeJson,
 	probeRelativeMediaDurationSeconds,
@@ -475,6 +476,119 @@ describe('rebaseDatedClipPath', () => {
 	it('leaves persistent media, other shows and non-paths alone', () => {
 		for (const value of ['loops/bg_loop.mov', 'assets/outro', '26_PROJEKTY/999_other/1217/a.mov', 'HEADLINE', '', 3]) {
 			assert.equal(rebaseDatedClipPath(value, today), undefined)
+		}
+	})
+})
+
+describe('isOpaqueBlackFrame', () => {
+	const frame = (rgba: [number, number, number, number], pixels = 4) =>
+		Uint8Array.from({ length: pixels * 4 }, (_, i) => rgba[i % 4])
+
+	it('flags an opaque black frame', () => {
+		assert.equal(isOpaqueBlackFrame(frame([0, 0, 0, 255])), true)
+		assert.equal(isOpaqueBlackFrame(frame([12, 14, 10, 255])), true)
+	})
+
+	it('does not flag a transparent frame (layers below stay visible)', () => {
+		assert.equal(isOpaqueBlackFrame(frame([0, 0, 0, 0])), false)
+		assert.equal(isOpaqueBlackFrame(frame([0, 0, 0, 128])), false) // half-transparent
+	})
+
+	it('does not flag a frame with visible content', () => {
+		const rgba = frame([0, 0, 0, 255])
+		rgba.set([200, 180, 40, 255], 4)
+		assert.equal(isOpaqueBlackFrame(rgba), false)
+	})
+})
+
+describe('last-frame black check in media listings', () => {
+	it('returns the duration without waiting for a slow frame check', async () => {
+		const restoreSettings = clearSettingsIngestMediaRoot()
+		const ingestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 're-probe-slowframe-'))
+		const bin = path.join(ingestRoot, 'bin')
+		fs.mkdirSync(bin)
+		fs.writeFileSync(path.join(ingestRoot, 'slow.mov'), 'x')
+		writeExecutable(
+			path.join(bin, 'ffprobe'),
+			`#!/bin/sh
+printf '%s' '{"format":{"duration":"3"}}'
+`
+		)
+		writeExecutable(path.join(bin, 'ffmpeg'), `#!/bin/sh\nsleep 3\n`)
+		const previousRoot = process.env.INGEST_MEDIA_ROOT
+		const previousPath = process.env.PATH
+		process.env.INGEST_MEDIA_ROOT = ingestRoot
+		process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ''}`
+		try {
+			const started = Date.now()
+			assert.equal(await probeRelativeMediaDurationSeconds('slow.mov'), 3)
+			assert.ok(Date.now() - started < 2000, 'duration must not wait for ffmpeg')
+		} finally {
+			if (previousRoot === undefined) delete process.env.INGEST_MEDIA_ROOT
+			else process.env.INGEST_MEDIA_ROOT = previousRoot
+			if (previousPath === undefined) delete process.env.PATH
+			else process.env.PATH = previousPath
+			fs.rmSync(ingestRoot, { recursive: true, force: true })
+			restoreSettings()
+		}
+	})
+
+	it('marks clips whose last frame is opaque black', async () => {
+		const restoreSettings = clearSettingsIngestMediaRoot()
+		const ingestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 're-probe-black-'))
+		const bin = path.join(ingestRoot, 'bin')
+		fs.mkdirSync(bin)
+		const rundownId = `test-rundown-black-${Date.now()}`
+		const start = new Date(2025, 10, 30, 18, 30).getTime()
+		const day = formatClipsDayPath(new Date(start))
+		fs.mkdirSync(path.join(ingestRoot, day), { recursive: true })
+		fs.writeFileSync(path.join(ingestRoot, day, 'black.mov'), 'x')
+		fs.writeFileSync(path.join(ingestRoot, day, 'ok.mov'), 'x')
+		writeExecutable(
+			path.join(bin, 'ffprobe'),
+			`#!/bin/sh
+printf '%s' '{"format":{"duration":"2"}}'
+`
+		)
+		// Stub ffmpeg: one 32x18 RGBA frame — opaque black for black.mov, white otherwise.
+		writeExecutable(
+			path.join(bin, 'ffmpeg'),
+			`#!/usr/bin/env node
+const black = process.argv.some((a) => a.endsWith('black.mov'))
+const px = black ? [0, 0, 0, 255] : [255, 255, 255, 255]
+process.stdout.write(Buffer.from(Array.from({ length: 32 * 18 * 4 }, (_, i) => px[i % 4])))
+`
+		)
+		db.prepare(`INSERT INTO rundowns (id, playlistId, document) VALUES (?, NULL, json(?))`).run(
+			rundownId,
+			JSON.stringify({ name: 'T', sync: false, isTemplate: false, expectedStartTime: start })
+		)
+		const previousRoot = process.env.INGEST_MEDIA_ROOT
+		const previousPath = process.env.PATH
+		process.env.INGEST_MEDIA_ROOT = ingestRoot
+		process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ''}`
+		try {
+			// First listing starts the decode without waiting; a later poll reports it.
+			const first = await listRundownMedia(rundownId, 'clips')
+			assert.ok(first.files.every((f) => f.lastFrameBlack === undefined))
+			let listing = first
+			for (let i = 0; i < 50; i++) {
+				await new Promise((r) => setTimeout(r, 50))
+				listing = await listRundownMedia(rundownId, 'clips')
+				if (listing.files.some((f) => f.lastFrameBlack)) break
+			}
+			const byName = Object.fromEntries(listing.files.map((f) => [f.name, f]))
+			assert.equal(byName['black.mov']?.lastFrameBlack, true)
+			assert.equal(byName['ok.mov']?.lastFrameBlack, undefined)
+			assert.equal(byName['ok.mov']?.durationSeconds, 2)
+		} finally {
+			if (previousRoot === undefined) delete process.env.INGEST_MEDIA_ROOT
+			else process.env.INGEST_MEDIA_ROOT = previousRoot
+			if (previousPath === undefined) delete process.env.PATH
+			else process.env.PATH = previousPath
+			db.prepare(`DELETE FROM rundowns WHERE id = ?`).run(rundownId)
+			fs.rmSync(ingestRoot, { recursive: true, force: true })
+			restoreSettings()
 		}
 	})
 })

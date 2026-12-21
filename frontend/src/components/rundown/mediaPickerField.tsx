@@ -19,10 +19,11 @@ function formatMediaOptionLabel(file: MediaFileEntry): string {
 		const reason = file.reason?.trim()
 		statusText = reason ? `not confirmed: ${reason}` : 'not confirmed'
 	}
+	const blackWarning = file.lastFrameBlack ? ' ⚠ ends on black frame' : ''
 	if (file.durationSeconds) {
-		return `${file.name} (${formatSecondsClock(roundDurationSecondsForDisplay(file.durationSeconds))}) (${statusText})`
+		return `${file.name} (${formatSecondsClock(roundDurationSecondsForDisplay(file.durationSeconds))}) (${statusText})${blackWarning}`
 	}
-	return `${file.name} (${statusText})`
+	return `${file.name} (${statusText})${blackWarning}`
 }
 
 export function MediaPickerField({
@@ -55,6 +56,8 @@ export function MediaPickerField({
 	const [error, setError] = useState<string | null>(null)
 	const [probing, setProbing] = useState(false)
 	const requestIdRef = useRef(0)
+	/** Bumped per rundownId/subdir effect — an old scope must not clear the new one's loading. */
+	const scopeRef = useRef(0)
 	const durationRequestIdRef = useRef(0)
 	const datalistId = useId()
 
@@ -66,6 +69,7 @@ export function MediaPickerField({
 	const loadMedia = useCallback(
 		async (options?: { showInitialLoading?: boolean }) => {
 			const requestId = ++requestIdRef.current
+			const scope = scopeRef.current
 			const showInitialLoading = options?.showInitialLoading ?? false
 
 			if (showInitialLoading) {
@@ -88,7 +92,9 @@ export function MediaPickerField({
 				setError((e as Error).message)
 				setFiles([])
 			} finally {
-				if (requestId === requestIdRef.current && showInitialLoading) {
+				// Gated on scope, not requestId: a slow first listing superseded by a poll in the
+				// same scope must still unlock the picker.
+				if (showInitialLoading && scope === scopeRef.current) {
 					setInitialLoading(false)
 				}
 			}
@@ -97,6 +103,7 @@ export function MediaPickerField({
 	)
 
 	useEffect(() => {
+		scopeRef.current += 1
 		void loadMedia({ showInitialLoading: true })
 		const interval = window.setInterval(() => {
 			void loadMedia()
@@ -258,6 +265,11 @@ export function MediaPickerField({
 			)}
 			{onDurationSeconds && probing ? (
 				<Form.Text className="d-block mt-1 text-muted">Measuring clip duration…</Form.Text>
+			) : null}
+			{files.find((f) => f.path === value)?.lastFrameBlack ? (
+				<Form.Text className="text-warning d-block mt-1">
+					This clip's last frame is black. Sofie holds one frame early, but a longer black tail will still show on air — check the export.
+				</Form.Text>
 			) : null}
 			{nearDuplicates.length > 0 ? (
 				<Form.Text className="text-warning d-block mt-1">
