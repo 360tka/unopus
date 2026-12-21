@@ -8,6 +8,8 @@ import {
 	setStoryDurationSyncBeforeLocked,
 	syncStoryDurationsForPart
 } from './storyDurationSync.js'
+import { createUser, updateUserProfile } from './auth/authStore.js'
+import { resyncRundownsForPresenter } from './api/rundowns.js'
 
 describe('UNSET_DURATION_SQL', () => {
 	it('matches isPositiveDurationSeconds for JSON duration shapes', () => {
@@ -105,6 +107,26 @@ describe('syncStoryDurationsForPart', () => {
 	it('force-repairs JSON string headline duration from ILU script reading time', async () => {
 		await syncStoryDurationsForPart(partId)
 		assert.equal(readPieceDuration(), 2)
+	})
+
+	it("re-times a rundown when its presenter's reading speed changes", async () => {
+		const presenter = createUser({
+			username: `sync-presenter-${Date.now()}`,
+			password: 'test-password',
+			displayName: 'Sync Presenter',
+			role: 'presenter'
+		})
+		updateUserProfile(presenter.id, { scriptCps: 10 })
+		db.prepare(`UPDATE rundowns SET document = ? WHERE id = ?`).run(
+			JSON.stringify({ id: rundownId, name: 'sync-test', presenterId: presenter.id }),
+			rundownId
+		)
+		await syncStoryDurationsForPart(partId)
+		assert.equal(readPieceDuration(), 3) // 30 chars @ 10 CPS
+
+		updateUserProfile(presenter.id, { scriptCps: 30 })
+		await resyncRundownsForPresenter(presenter.id)
+		assert.equal(readPieceDuration(), 1) // 30 chars @ 30 CPS
 	})
 
 	it('fills an empty video On air from the probed source length', async () => {

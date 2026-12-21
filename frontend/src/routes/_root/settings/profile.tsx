@@ -10,7 +10,6 @@ import {
 import { friendlyLabel } from '~/util/fieldLabels'
 import { useAppDispatch, useAppSelector } from '~/store/app'
 import { updateMyProfile } from '~/store/auth'
-import { refreshPresenters } from '~/hooks/useRundownScriptCps'
 
 const LISTED_SCRIPT_ROW_TEXT_SCALES = [1, 1.25, 1.5, 1.75, 2]
 
@@ -78,7 +77,6 @@ function ProfileSettingsPage() {
 				})
 			).unwrap()
 			setSaved(true)
-			if (isPresenter) void refreshPresenters()
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Failed to save profile')
 		}
