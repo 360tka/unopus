@@ -118,7 +118,8 @@ describe('syncStoryDurationsForPart', () => {
 		})
 		updateUserProfile(presenter.id, { scriptCps: 10 })
 		db.prepare(`UPDATE rundowns SET document = ? WHERE id = ?`).run(
-			JSON.stringify({ id: rundownId, name: 'sync-test', presenterId: presenter.id }),
+			// Real stored documents carry no id — it lives in its own column.
+			JSON.stringify({ name: 'sync-test', presenterId: presenter.id }),
 			rundownId
 		)
 		await syncStoryDurationsForPart(partId)

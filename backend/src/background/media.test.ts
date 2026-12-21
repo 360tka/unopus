@@ -466,6 +466,10 @@ describe('rebaseDatedClipPath', () => {
 			rebaseDatedClipPath('25_PROJEKTY/016_Spravy_360s/1231/sub/clip.mp4', today),
 			'26_PROJEKTY/016_Spravy_360s/1222/sub/clip.mp4'
 		)
+		assert.equal(
+			rebaseDatedClipPath('26_PROJEKTY\\016_Spravy_360s\\1217\\HEADLINE2.mov', today),
+			'26_PROJEKTY/016_Spravy_360s/1222/HEADLINE2.mov'
+		)
 	})
 
 	it('leaves persistent media, other shows and non-paths alone', () => {

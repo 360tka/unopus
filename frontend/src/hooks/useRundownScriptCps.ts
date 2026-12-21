@@ -32,11 +32,18 @@ function onPresentersChanged() {
 
 function subscribe(listener: () => void) {
 	// Server says a presenter's CPS/role changed (any client) — keep every tab on the same time.
-	if (listeners.size === 0) getSocket().on('presenters:changed', onPresentersChanged)
+	// Also on (re)connect: recovers a failed first load and any broadcast missed while offline.
+	if (listeners.size === 0) {
+		getSocket().on('presenters:changed', onPresentersChanged)
+		getSocket().on('connect', onPresentersChanged)
+	}
 	listeners.add(listener)
 	return () => {
 		listeners.delete(listener)
-		if (listeners.size === 0) getSocket().off('presenters:changed', onPresentersChanged)
+		if (listeners.size === 0) {
+			getSocket().off('presenters:changed', onPresentersChanged)
+			getSocket().off('connect', onPresentersChanged)
+		}
 	}
 }
 

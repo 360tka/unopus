@@ -584,11 +584,13 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 		if (updateError) returnedError = updateError
 
 		// New presenter = new CPS: recompute stored script times before Core gets the update.
+		// Any save that carries presenterId also recomputes, so re-saving retries a failed resync.
 		if (
 			document &&
 			'id' in document &&
 			result &&
-			(document.presenterId ?? null) !== (result.presenterId ?? null)
+			((document.presenterId ?? null) !== (result.presenterId ?? null) ||
+				Object.prototype.hasOwnProperty.call(payload, 'presenterId'))
 		) {
 			try {
 				await resyncRundownStoryDurations(result.id, io)
@@ -606,6 +608,9 @@ async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) 
 				returnedError = error
 			}
 		}
+
+		// Other tabs keep rundown docs in their store — push the saved one (presenter, times, name).
+		if (result && io) io.emit('rundowns:update', result)
 
 		return { result, error: returnedError }
 	}
@@ -710,16 +715,19 @@ async function resyncRundownStoryDurations(rundownId: string, io?: Server): Prom
  * present and resend it to Core so on-air times match the editor.
  */
 export async function resyncRundownsForPresenter(userId: string, io?: Server): Promise<void> {
+	// The id lives in its own column — stored documents don't carry it.
 	const rows = db
-		.prepare(`SELECT document FROM rundowns WHERE json_extract(document, '$.presenterId') = ?`)
-		.all(userId) as Array<{ document: string }>
-	for (const row of rows) {
-		const rundown = JSON.parse(row.document) as Rundown
+		.prepare(`SELECT id FROM rundowns WHERE json_extract(document, '$.presenterId') = ?`)
+		.all(userId) as Array<{ id: string }>
+	for (const { id } of rows) {
 		try {
-			await resyncRundownStoryDurations(rundown.id, io)
-			await sendRundownDiffToCore(rundown, rundown)
+			await resyncRundownStoryDurations(id, io)
+			// Re-read after the resync: sync may have been switched off meanwhile, and a
+			// stale "synced" snapshot would push the rundown back into Core.
+			const { result: current } = await mutations.readOne(id)
+			if (current) await sendRundownDiffToCore(current, current)
 		} catch (error) {
-			console.error(`Failed to resync rundown ${rundown.id} after presenter change`, error)
+			console.error(`Failed to resync rundown ${id} after presenter change`, error)
 		}
 	}
 }

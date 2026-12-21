@@ -75,10 +75,17 @@ export function AppSidebar() {
 		? rundowns.find((r) => r.id === currentRundownId)
 		: undefined
 
-	// Non-template rundowns set to air today, earliest first.
-	// shortcut: "today" is evaluated on render, so an idle tab left open past midnight
-	// keeps yesterday's list until the next navigation; add a midnight timer if that bites.
-	const todayStart = new Date().setHours(0, 0, 0, 0)
+	// Non-template rundowns set to air today, earliest first. Re-render at local midnight.
+	const [todayStart, setTodayStart] = useState(() => new Date().setHours(0, 0, 0, 0))
+	useEffect(() => {
+		const next = new Date(todayStart)
+		next.setDate(next.getDate() + 1)
+		const timer = window.setTimeout(
+			() => setTodayStart(new Date().setHours(0, 0, 0, 0)),
+			Math.max(1000, next.getTime() - Date.now())
+		)
+		return () => window.clearTimeout(timer)
+	}, [todayStart])
 	// Next local midnight, not +24h — DST days are 23/25 hours long.
 	const todayEnd = new Date(todayStart).setDate(new Date(todayStart).getDate() + 1)
 	const todaysRundowns = rundowns

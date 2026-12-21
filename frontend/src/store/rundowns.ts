@@ -170,6 +170,11 @@ const rundownsSlice = createSlice({
 			console.log('initRundowns', action)
 			return action.payload
 		},
+		/** Server broadcast of a saved rundown: replace the stored copy (never resurrect deleted ones). */
+		replaceRundown: (state, action: { type: string; payload: Rundown }) => {
+			const index = state.findIndex((rundown) => rundown.id === action.payload.id)
+			if (index !== -1) state[index] = action.payload
+		},
 		pushRundown: (state, action: { type: string; payload: Rundown | Rundown[] }) => {
 			const rundowns = Array.isArray(action.payload) ? action.payload : [action.payload]
 			for (const rundown of rundowns) {
@@ -216,6 +221,6 @@ const rundownsSlice = createSlice({
 
 // Export the auto-generated action creator with the same name
 export const { initRundowns } = rundownsSlice.actions
-export const { pushRundown } = rundownsSlice.actions
+export const { pushRundown, replaceRundown } = rundownsSlice.actions
 
 export default rundownsSlice.reducer

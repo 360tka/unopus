@@ -354,7 +354,7 @@ const DATED_CLIPS_PATH_RE = new RegExp(`^\\d{2}_PROJEKTY/${NAS_PROJECT_FOLDER}/\
  */
 export function rebaseDatedClipPath(value: unknown, dayFolder: string): string | undefined {
 	if (typeof value !== 'string') return undefined
-	const match = DATED_CLIPS_PATH_RE.exec(value.trim())
+	const match = DATED_CLIPS_PATH_RE.exec(value.trim().replace(/\\/g, '/'))
 	return match ? path.posix.join(dayFolder, match[1]) : undefined
 }
 

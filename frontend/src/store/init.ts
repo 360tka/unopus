@@ -3,7 +3,7 @@ import type { AppDispatch } from './app'
 import { updateConnectionStatus } from './connectionStatus'
 import { loadTypeManifest } from './typeManifest'
 import { initPlaylists } from './playlists'
-import { initRundowns } from './rundowns'
+import { initRundowns, replaceRundown } from './rundowns'
 import { loadSettings } from './settings'
 import { pushPiece } from './pieces'
 import { pushPart } from './parts'
@@ -11,6 +11,7 @@ import { pushSegment } from './segments'
 import { setPresenceFocuses, type PresenceFocus } from './presence'
 import { setRundownPlayoutState, type RundownPlayoutState } from './playout'
 import { getSocket } from '~/lib/socket'
+import type { Rundown } from '~backend/background/interfaces'
 
 export function initStore(dispatch: AppDispatch): void {
 	ipcAPI
@@ -61,6 +62,10 @@ export function initStore(dispatch: AppDispatch): void {
 	})
 	ipcAPI.onSegmentsUpdate((update) => {
 		dispatch(pushSegment(update.segments ? update.segments : []))
+	})
+
+	getSocket().on('rundowns:update', (rundown: Rundown) => {
+		if (rundown && typeof rundown.id === 'string') dispatch(replaceRundown(rundown))
 	})
 
 	getSocket().on('presence:update', (focuses: PresenceFocus[]) => {
