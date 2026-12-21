@@ -5,6 +5,7 @@ import fs from 'fs/promises'
 import { resolveGfxTemplate } from '../background/gfxPreview'
 import {
 	ensureRundownMediaFolder,
+	getNewsTranscriptUrl,
 	getWhisperUrl,
 	listRundownMedia,
 	probeRelativeMediaDurationSeconds,
@@ -12,6 +13,8 @@ import {
 	transcribeMediaFile
 } from '../background/media'
 import { enrichMediaListingWithCoreReadiness } from '../background/mediaListingReadiness'
+
+const NEWS_TRANSCRIPT_TIMEOUT_MS = 15_000
 
 /**
  * Retrieves the session user from the request's cookie.
@@ -129,6 +132,56 @@ export function registerMediaRoutes(app: Application): void {
 			res.status(400).json({ error: (error as Error).message })
 		}
 	})
+
+	// Proxy to the AI Reels transcript service (Mac Studio): the browser can't reach that LAN
+	// host directly. Status codes and bodies pass through unchanged (200/202/404/409/500).
+	const newsTranscript = async (req: Request, res: Response) => {
+		const user = getSessionUser(req)
+		if (!user) {
+			res.status(401).json({ error: 'Not authenticated' })
+			return
+		}
+		const isPost = req.method === 'POST'
+		if (isPost && !canEditRundown(user.role)) {
+			res.status(403).json({ error: 'Insufficient permissions' })
+			return
+		}
+		const baseUrl = getNewsTranscriptUrl()
+		if (!baseUrl) {
+			res.status(404).json({ status: 'error', error: 'News transcript service is not configured' })
+			return
+		}
+		const rawPath: unknown = isPost ? req.body?.path : req.query.path
+		const mediaPath = typeof rawPath === 'string' ? rawPath.trim() : ''
+		if (!mediaPath) {
+			res.status(400).json({ error: 'Missing path' })
+			return
+		}
+
+		const url = new URL(baseUrl)
+		url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/news/transcript`
+		if (!isPost) {
+			url.searchParams.set('path', mediaPath)
+		}
+		try {
+			const response = await fetch(url, {
+				method: req.method,
+				...(isPost
+					? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: mediaPath }) }
+					: {}),
+				signal: AbortSignal.timeout(NEWS_TRANSCRIPT_TIMEOUT_MS)
+			})
+			const body: unknown = await response
+				.json()
+				.catch(() => ({ status: 'error', error: `Transcript service returned ${response.status}` }))
+			res.status(response.status).json(body)
+		} catch (error) {
+			console.error(error)
+			res.status(502).json({ status: 'error', error: 'Transcript service unreachable' })
+		}
+	}
+	app.get('/api/media/news-transcript', newsTranscript)
+	app.post('/api/media/news-transcript', newsTranscript)
 
 	app.get('/api/gfx/template', (req: Request, res: Response) => {
 		if (!getSessionUser(req)) {

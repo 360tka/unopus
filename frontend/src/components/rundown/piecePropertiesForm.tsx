@@ -42,7 +42,19 @@ import {
 } from '~/util/pieceName'
 import { overrideVolumeFor } from '~backend/background/pieceVolumeDefaults'
 import { omitUntouchedVolume } from '~/util/untouchedVolume'
-import { fetchWhisperUrl, transcribeMedia } from '~/lib/mediaApi'
+import {
+	fetchNewsTranscriptConfigured,
+	fetchWhisperUrl,
+	newsTranscript,
+	transcribeMedia,
+	type NewsTranscriptResponse
+} from '~/lib/mediaApi'
+import {
+	nextNewsTranscriptStep,
+	parseSavedNewsTranscript,
+	savedNewsTranscriptState,
+	type SavedNewsTranscript
+} from '~/util/newsTranscript'
 import { resolvePartAutoName } from '~/util/partAutoName'
 import {
 	clampToFieldMaxLength,
@@ -202,6 +214,173 @@ function TranscribeClipButton({ path, piece }: { path: string; piece: Piece }) {
 				'Transcribe'
 			)}
 		</Button>
+	)
+}
+
+const NEWS_TRANSCRIPT_POLL_MS = 3000
+/** ~20 min of polling: the Mac may wait for 5 min idle while a DaVinci project is open. */
+const NEWS_TRANSCRIPT_MAX_POLLS = 400
+
+/**
+ * Clip transcript from the AI Reels service on the Mac Studio. Picking a clip asks the Mac to
+ * transcribe it; the panel polls while the form is open. "Insert into script" saves the word
+ * timings on the clip (`payload.transcript`) and appends the text to the story script.
+ * Rendered only when NEWS_TRANSCRIPT_URL is set on the backend.
+ */
+function NewsTranscriptPanel({ path, piece }: { path: string; piece: Piece }) {
+	const dispatch = useAppDispatch()
+	const toasts = useToasts()
+	const storePiece = useAppSelector((state) => state.pieces.pieces.find((p) => p.id === piece.id))
+	const part = useAppSelector((state) => state.parts.parts?.find((p) => p.id === piece.partId))
+	// The transcript can arrive minutes later — writes must use the latest piece/part, not the
+	// render snapshot, or they would stomp concurrent edits.
+	const latestRef = useRef({ piece: storePiece ?? piece, part })
+	latestRef.current = { piece: storePiece ?? piece, part }
+	const [configured, setConfigured] = useState(false)
+	const [result, setResult] = useState<NewsTranscriptResponse | null>(null)
+	const [saving, setSaving] = useState(false)
+	const clipPath = path.trim()
+
+	useEffect(() => {
+		let cancelled = false
+		fetchNewsTranscriptConfigured()
+			.then((value) => !cancelled && setConfigured(value))
+			.catch(() => !cancelled && setConfigured(false))
+		return () => {
+			cancelled = true
+		}
+	}, [])
+
+	useEffect(() => {
+		if (!configured || !clipPath) {
+			return
+		}
+		let cancelled = false
+		let timer: ReturnType<typeof setTimeout> | undefined
+		setResult(null)
+		const poll = async (attempt: number) => {
+			try {
+				let response = await newsTranscript(clipPath, 'GET')
+				if (!cancelled && nextNewsTranscriptStep(response.httpStatus, response.status) === 'post') {
+					response = await newsTranscript(clipPath, 'POST')
+				}
+				if (cancelled) return
+				setResult(response)
+				if (
+					nextNewsTranscriptStep(response.httpStatus, response.status) !== 'stop' &&
+					attempt < NEWS_TRANSCRIPT_MAX_POLLS
+				) {
+					timer = setTimeout(() => void poll(attempt + 1), NEWS_TRANSCRIPT_POLL_MS)
+				}
+			} catch {
+				if (!cancelled) {
+					setResult({ httpStatus: 0, status: 'error', error: 'Transcript service unreachable' })
+				}
+			}
+		}
+		// Debounce typed paths: only a path that sits still is sent to the Mac.
+		timer = setTimeout(() => void poll(0), 800)
+		return () => {
+			cancelled = true
+			clearTimeout(timer)
+		}
+	}, [configured, clipPath])
+
+	if (!configured || !clipPath) {
+		return null
+	}
+
+	const done = result?.status === 'done' ? result : undefined
+	const savedState = savedNewsTranscriptState(
+		parseSavedNewsTranscript(latestRef.current.piece.payload?.transcript),
+		clipPath,
+		done
+	)
+
+	const insert = async () => {
+		if (!done) return
+		setSaving(true)
+		try {
+			const transcript: SavedNewsTranscript = {
+				path: clipPath,
+				size: done.size ?? 0,
+				mtime: done.mtime ?? 0,
+				language: done.language ?? '',
+				lines: done.lines ?? [],
+				words: done.words ?? []
+			}
+			const latestPiece = latestRef.current.piece
+			// Payload is deep-merged on the backend: only `transcript` changes.
+			await dispatch(
+				updatePiece({ piece: { ...latestPiece, payload: { transcript: JSON.stringify(transcript) } } })
+			).unwrap()
+			const text = (done.text ?? '').trim()
+			const latestPart = latestRef.current.part
+			if (latestPart && text) {
+				await dispatch(
+					updatePart({
+						part: {
+							...latestPart,
+							script: latestPart.script?.trim() ? `${latestPart.script.trimEnd()}\n\n${text}` : text
+						}
+					})
+				).unwrap()
+			}
+			toasts.show({
+				headerContent: 'Clip transcript',
+				bodyContent:
+					latestPart && text
+						? 'Word timings saved on the clip and text added to the story script'
+						: 'Word timings saved on the clip'
+			})
+		} catch (e) {
+			console.error(e)
+			toasts.show({
+				headerContent: 'Clip transcript',
+				bodyContent: e instanceof Error ? e.message : 'Saving the transcript failed'
+			})
+		} finally {
+			setSaving(false)
+		}
+	}
+
+	let status: string
+	if (!result) {
+		status = 'Checking transcript…'
+	} else if (done) {
+		status = `Transcript ready (${done.language || '?'}, ${done.words?.length ?? 0} words)`
+	} else if (result.status === 'queued') {
+		status = `Transcript queued on the Mac Studio${result.position ? ` (position ${result.position})` : ''}…`
+	} else if (result.status === 'running' || result.httpStatus === 202) {
+		status = 'Transcribing on the Mac Studio…'
+	} else {
+		status = result.error || result.detail || 'Transcript unavailable'
+	}
+
+	return (
+		<div className="small mt-1">
+			<span className="text-muted">
+				{status}
+				{savedState === 'current' && ' · saved on clip'}
+			</span>
+			{savedState === 'stale' && (
+				<div className="text-warning">Saved transcript is out of date: the clip changed.</div>
+			)}
+			{done && savedState !== 'current' && (
+				<div>
+					<Button
+						type="button"
+						variant="outline-secondary"
+						size="sm"
+						className="mt-1"
+						disabled={saving}
+						onClick={() => void insert()}
+					>
+						{saving ? <Spinner animation="border" size="sm" /> : 'Insert into script'}
+					</Button>
+				</div>
+			)}
+		</div>
 	)
 }
 
@@ -471,10 +650,16 @@ function PayloadField({
 									}}
 								/>
 								{isClipPreviewPathField({ ...fieldInfo, subdir: fieldInfo.subdir ?? 'clips' }) && (
-									<TranscribeClipButton
-										path={typeof field.state.value === 'string' ? field.state.value : ''}
-										piece={piece}
-									/>
+									<>
+										<TranscribeClipButton
+											path={typeof field.state.value === 'string' ? field.state.value : ''}
+											piece={piece}
+										/>
+										<NewsTranscriptPanel
+											path={typeof field.state.value === 'string' ? field.state.value : ''}
+											piece={piece}
+										/>
+									</>
 								)}
 							</>
 						)}

@@ -107,6 +107,16 @@ export function getWhisperLanguage(): string | undefined {
 	return configured || undefined
 }
 
+/**
+ * Base URL of the AI Reels news-clip transcript service on the Mac Studio
+ * (`/api/news/transcript`, word timings from local Whisper). `NEWS_TRANSCRIPT_URL` env;
+ * undefined = feature disabled.
+ */
+export function getNewsTranscriptUrl(): string | undefined {
+	const normalized = normalizeBaseUrl(process.env.NEWS_TRANSCRIPT_URL?.trim() ?? '')
+	return normalized && isValidHttpUrl(normalized) ? normalized : undefined
+}
+
 const WHISPER_TIMEOUT_MS = 60_000
 const WHISPER_MODEL = 'whisper-1'
 /** SYN soundbites are tens of MB; a full clip file is buffered in memory per request. */

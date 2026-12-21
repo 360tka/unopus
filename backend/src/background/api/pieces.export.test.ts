@@ -50,6 +50,18 @@ describe('mutatePieceForExport', () => {
 		}
 	})
 
+	it('keeps the editor-only clip transcript out of Core', () => {
+		const exported = mutatePieceForExport(
+			makePiece({
+				pieceType: 'video',
+				payload: { fileName: 'clips/a.mov', transcript: '{"path":"clips/a.mov","words":[]}' }
+			})
+		)
+
+		assert.equal('transcript' in exported.attributes, false)
+		assert.equal(exported.attributes.fileName, 'clips/a.mov')
+	})
+
 	it('exports GFX pieces on the timeline at 0 when start is omitted', () => {
 		const exported = mutatePieceForExport(
 			makePiece({

@@ -861,6 +861,9 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
 		editorChecked: Boolean(piece.editorChecked)
 	}
 
+	// Word timings are editor-only (cue placement); keep them out of every Core ingest.
+	delete attributes.transcript
+
 	if (piece.pieceType === 'headline') {
 		delete attributes.iluPrerendered
 		delete attributes.bypass

@@ -52,11 +52,13 @@ export async function ensureRundownMediaFolder(
 let previewBaseUrlCache: string | null = null
 let gfxEditorBaseUrlCache: string | null = null
 let whisperUrlCache: string | null = null
+let newsTranscriptConfiguredCache: boolean | null = null
 
 export function clearPreviewBaseUrlCache(): void {
 	previewBaseUrlCache = null
 	gfxEditorBaseUrlCache = null
 	whisperUrlCache = null
+	newsTranscriptConfiguredCache = null
 }
 
 export async function fetchPreviewBaseUrl(): Promise<string> {
@@ -93,6 +95,55 @@ export async function transcribeMedia(mediaPath: string): Promise<{ text: string
 		method: 'POST',
 		body: JSON.stringify({ path: mediaPath })
 	})
+}
+
+/** Whether the AI Reels news-clip transcript service (Mac Studio) is configured. */
+export async function fetchNewsTranscriptConfigured(): Promise<boolean> {
+	if (newsTranscriptConfiguredCache !== null) {
+		return newsTranscriptConfiguredCache
+	}
+	const data = await request<{ newsTranscriptConfigured?: boolean }>('/api/config')
+	newsTranscriptConfiguredCache = Boolean(data.newsTranscriptConfigured)
+	return newsTranscriptConfiguredCache
+}
+
+/** Done transcript from the AI Reels service. Times are seconds from the start of the file. */
+export type NewsTranscript = {
+	path: string
+	size: number
+	mtime: number
+	language: string
+	text: string
+	lines: { start: number; end: number; text: string }[]
+	words: { start: number; end: number; word: string; probability?: number }[]
+}
+
+export type NewsTranscriptResponse = {
+	httpStatus: number
+	status?: 'done' | 'queued' | 'running' | 'not_requested' | 'stale' | 'error'
+	position?: number
+	error?: string
+	detail?: string
+} & Partial<NewsTranscript>
+
+/** GET polls a clip's transcript; POST asks the Mac to transcribe it. Never throws on HTTP status. */
+export async function newsTranscript(
+	mediaPath: string,
+	method: 'GET' | 'POST'
+): Promise<NewsTranscriptResponse> {
+	const response = await fetch(
+		method === 'GET'
+			? `${apiBase}/api/media/news-transcript?path=${encodeURIComponent(mediaPath)}`
+			: `${apiBase}/api/media/news-transcript`,
+		{
+			method,
+			credentials: 'include',
+			headers: { 'Content-Type': 'application/json' },
+			...(method === 'POST' ? { body: JSON.stringify({ path: mediaPath }) } : {})
+		}
+	)
+	const body = (await response.json().catch(() => ({}))) as Omit<NewsTranscriptResponse, 'httpStatus'>
+	return { ...body, httpStatus: response.status }
 }
 
 export async function fetchAppConfig(): Promise<{
