@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { useForm } from '@tanstack/react-form'
 import { Button, Form, Modal } from 'react-bootstrap'
 import type { Part } from '~backend/background/interfaces'
@@ -23,8 +24,7 @@ import { ScriptReadingCounter } from './scriptReadingCounter'
 import { ClockDurationInput } from './clockDurationInput'
 import {
 	partSupportsAutoNext,
-	partUsesScriptDuration,
-	resolveEffectiveScriptCps
+	partUsesScriptDuration
 } from '~/util/scriptReadingTime'
 import { resolveEffectiveIluDurationMode } from '~backend/background/storyDuration'
 
@@ -41,12 +41,8 @@ export function PartPropertiesForm({ part }: { part: Part }) {
 	const childPieces = useAppSelector((state) =>
 		state.pieces.pieces.filter((piece) => piece.partId === part.id)
 	)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const settings = useAppSelector((s) => s.settings.settings)
-	const scriptCps = resolveEffectiveScriptCps({
-		userScriptCps,
-		settingsCps: settings?.scriptCps
-	})
+	const scriptCps = useRundownScriptCps(part.rundownId)
 	const siteDurationMode = settings?.iluDurationMode ?? 'auto'
 	const durationOpts = useMemo(
 		() => ({ scriptCps, defaultDurationMode: siteDurationMode }),
@@ -447,7 +443,7 @@ export function PartPropertiesForm({ part }: { part: Part }) {
 									onBlur={field.handleBlur}
 									onChange={(e) => field.handleChange(e.target.value)}
 								/>
-								<ScriptReadingCounter text={field.state.value} />
+								<ScriptReadingCounter text={field.state.value} rundownId={part.rundownId} />
 							</Form.Group>
 							<FieldInfo field={field} />
 						</>

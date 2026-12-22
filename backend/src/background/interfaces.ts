@@ -46,6 +46,12 @@ export interface Rundown extends IHasPayload {
 	 */
 	mediaFolderPath?: string | null
 
+	/**
+	 * User id of the presenter reading this rundown (role `presenter`). Their CPS sets
+	 * script reading time for everyone; unset/unknown = site default CPS.
+	 */
+	presenterId?: string | null
+
 	/** Daily-generation attempt id stamped when cloned from the daily template flow. */
 	attemptId?: string
 	/** Durable idempotency key linking this rundown to a dailyGenerations reservation. */

@@ -509,6 +509,7 @@ function PayloadField({
 										fieldInfo.id === 'script' ||
 										fieldInfo.id === 'headline') && (
 										<ScriptReadingCounter
+											rundownId={piece.rundownId}
 											text={
 												typeof field.state.value === 'string'
 													? field.state.value

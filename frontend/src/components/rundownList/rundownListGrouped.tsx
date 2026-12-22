@@ -254,9 +254,13 @@ export function RundownListGrouped({ rundowns }: RundownListGroupedProps) {
 	return (
 		<div className="rundown-list-grouped">
 			{sortedGroups.map((group) => (
-				<section key={group.label} className="mb-4">
+				<section
+					key={group.label}
+					// Single-rundown days tile into columns; a day with several keeps a full row.
+					className={group.rundowns.length > 1 ? 'mb-4 rundown-list-grouped__wide' : 'mb-4'}
+				>
 					<h2 className="mb-3">{group.label}</h2>
-					<Row xs={1} md={2} lg={3} className="g-3">
+					<Row xs={1} md={group.rundowns.length > 1 ? 2 : 1} lg={group.rundowns.length > 1 ? 3 : 1} className="g-3">
 						{group.rundowns.map((rundown) => {
 							const storyCount = stats[rundown.id]?.partCount ?? 0
 							const status = statuses[rundown.id]

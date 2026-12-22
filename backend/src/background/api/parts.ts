@@ -1,3 +1,4 @@
+import { resolveRundownScriptCps } from '../rundownScriptCps.js'
 import {
 	DBPart,
 	IpcOperationType,
@@ -63,7 +64,6 @@ function partExcludedFromSofie(part: Part): boolean {
 }
 
 type PartMutationOptions = {
-	editorScriptCps?: number | null
 	/** Relocation only: the part document arrives with its saved timing — never recalculate it. */
 	skipDurationSync?: boolean
 }
@@ -103,7 +103,7 @@ async function mutatePart(part: Part): Promise<MutatedPart> {
 					durationMode: part.durationMode
 				},
 				durationPieces,
-				{ scriptCps: settings?.scriptCps, defaultDurationMode: settings?.iluDurationMode }
+				{ scriptCps: resolveRundownScriptCps(part.rundownId), defaultDurationMode: settings?.iluDurationMode }
 			)
 
 	const pieces = rawPieces
@@ -379,9 +379,7 @@ export const mutations = {
 
 			if (!options?.skipDurationSync) {
 				try {
-					await syncStoryDurationsForPart(part.id, {
-						editorScriptCps: options?.editorScriptCps
-					})
+					await syncStoryDurationsForPart(part.id)
 				} catch (error) {
 					console.error('Failed to sync story durations for new part', part.id, error)
 					return { error: error instanceof Error ? error : new Error(String(error)) }
@@ -481,9 +479,7 @@ export const mutations = {
 					}
 
 					try {
-						await syncStoryDurationsForPart(newPart.id, {
-							editorScriptCps: options?.editorScriptCps
-						})
+						await syncStoryDurationsForPart(newPart.id)
 					} catch (error) {
 						console.error('Failed to sync story durations for copied part', newPart.id, error)
 						throw error instanceof Error ? error : new Error(String(error))
@@ -1014,9 +1010,7 @@ async function handlePartCreate(payload: MutationPartCreate, io?: Server, editor
 	{
 		let returnedError: unknown | Error | undefined
 
-		const { result, error: createError } = await mutations.create(payload, {
-			editorScriptCps: editor?.scriptCps
-		})
+		const { result, error: createError } = await mutations.create(payload)
 
 		if (createError) returnedError = createError
 
@@ -1051,9 +1045,7 @@ async function handlePartCreate(payload: MutationPartCreate, io?: Server, editor
 async function handleCopyPart(payload: MutationPartCopy, editor?: SessionUser) {
 	let returnedError: unknown | Error | undefined
 
-	const { result, error: cloneError } = await mutations.createPartCopy(payload, {
-		editorScriptCps: editor?.scriptCps
-	})
+	const { result, error: cloneError } = await mutations.createPartCopy(payload)
 
 	if (cloneError) returnedError = cloneError
 
@@ -1097,9 +1089,7 @@ async function handlePartUpdate(
 
 		if (result) {
 			try {
-				await syncStoryDurationsForPart(result.id, {
-					editorScriptCps: editor?.scriptCps
-				})
+				await syncStoryDurationsForPart(result.id)
 				if (io) broadcastStoryDurationSync(io, result.id)
 			} catch (error) {
 				console.error('Failed to sync story durations for part', result.id, error)

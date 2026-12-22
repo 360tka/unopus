@@ -1,6 +1,7 @@
 import type { ScriptRowTextMode } from '../scriptExcerptPreference'
 
-export type UserRole = 'viewer' | 'editor' | 'admin'
+/** `presenter` = Editor rights + listed as a rundown presenter (their CPS sets reading time). */
+export type UserRole = 'viewer' | 'editor' | 'presenter' | 'admin'
 
 export type UserTheme = 'dark' | 'light'
 
@@ -10,7 +11,7 @@ export interface AuthUser {
 	displayName: string
 	role: UserRole
 	active: boolean
-	/** Personal script CPS; null = use site default from ApplicationSettings. */
+	/** Reading speed; used only for presenters, as the CPS of rundowns they present. null = site default. */
 	scriptCps?: number | null
 	/**
 	 * Personal story-row script text mode ('none' | 'excerpt' | 'full').

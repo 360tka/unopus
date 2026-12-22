@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMemo, useState } from 'react'
 import { Button } from 'react-bootstrap'
@@ -17,7 +18,6 @@ import { useAppDispatch, useAppSelector } from '~/store/app'
 import { logout } from '~/store/auth'
 import { toTime, toTimeDiff } from '~/util/lib'
 import { resolvePartOnAirDuration } from '~/util/pieceDuration'
-import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
 import { useRundownReadinessContextOptional } from '~/hooks/RundownReadinessContext'
 import './duopusNavbar.scss'
 
@@ -131,12 +131,8 @@ function RundownTimingCenter({ rundown }: { rundown: Rundown }) {
 		() => allPieces.filter((p) => p.rundownId === rundown.id),
 		[allPieces, rundown.id]
 	)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const settings = useAppSelector((s) => s.settings.settings)
-	const scriptCps = resolveEffectiveScriptCps({
-		userScriptCps,
-		settingsCps: settings?.scriptCps
-	})
+	const scriptCps = useRundownScriptCps(rundown.id)
 	const durationOpts = useMemo(
 		() => ({
 			scriptCps,

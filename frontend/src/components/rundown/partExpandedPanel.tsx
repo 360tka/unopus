@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Form, Stack } from 'react-bootstrap'
 import type { Part, Piece } from '~backend/background/interfaces'
@@ -13,7 +14,6 @@ import { PiecePropertiesForm } from './piecePropertiesForm'
 import { ClockDurationInput } from './clockDurationInput'
 import { DeletePartButton } from './deletePartButton'
 import { filterPieceManifestsForPart, findTypeManifest, toolbarManifests } from '~/util/typeManifest'
-import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
 import { transcriptCueStartSeconds } from '~/util/newsTranscript'
 import { usePresenceFocus } from '~/hooks/usePresence'
 import { useRundownReadinessContext } from '~/hooks/RundownReadinessContext'
@@ -40,9 +40,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 	)
 	const manifests = useAppSelector((s) => s.typeManifests.manifests)
 	const userRole = useAppSelector((s) => s.auth.user?.role)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
-	const settingsCps = useAppSelector((s) => s.settings.settings?.scriptCps)
-	const scriptCps = resolveEffectiveScriptCps({ userScriptCps, settingsCps })
+	const scriptCps = useRundownScriptCps(part.rundownId)
 
 	const [name, setName] = useState(livePart.name)
 	const [script, setScript] = useState(livePart.script ?? '')
@@ -293,7 +291,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 					if (!readOnly) void savePart()
 				}}
 			/>
-			<ScriptReadingCounter text={script} />
+			<ScriptReadingCounter text={script} rundownId={part.rundownId} />
 
 			<div className="part-expanded-panel__label">Cues in script</div>
 			<ScriptPieceFlow
