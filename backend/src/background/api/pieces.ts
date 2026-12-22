@@ -1,4 +1,5 @@
-import { subtitleCuesForPiece } from '../subtitleCues'
+import fs from 'node:fs/promises'
+import { isSameMediaVersion, subtitleCues, subtitleSourceForPiece } from '../subtitleCues'
 import {
 	DBPiece,
 	IpcOperationType,
@@ -28,7 +29,7 @@ import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { resolveSourceEnabled, trimSourceText } from '../sourcePayload'
 import { spliceReorder, resolveReorderTargetIndex } from '../util'
 import { encodeJsonMergePatchClears } from '../jsonMergePatch'
-import { probeRelativeMediaDurationSeconds } from '../media'
+import { probeRelativeMediaDurationSeconds, resolveMediaAbsolutePath } from '../media'
 
 export function comparePieceOrder(a: Piece, b: Piece): number {
 	const rankA = typeof a.rank === 'number' ? a.rank : Number.MAX_SAFE_INTEGER
@@ -885,6 +886,31 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
 	}
 }
 
+/**
+ * gfx/subtitles plays the playing clip's translated lines in time with its speech. Optional:
+ * any failure (bad saved data, unreachable NAS, re-cut file) omits the cues, never the story.
+ */
+async function attachSubtitleCues(piece: Piece, pieces: Piece[], mutated: MutatedPiece[], index: number) {
+	try {
+		const source = subtitleSourceForPiece(piece, pieces)
+		if (!source) return
+		const current = await Promise.race([
+			fs.stat(resolveMediaAbsolutePath(source.path)).catch(() => undefined),
+			new Promise<undefined>((resolve) => {
+				const timer = setTimeout(() => resolve(undefined), EXPORT_PROBE_TIMEOUT_MS)
+				timer.unref?.()
+			})
+		])
+		if (!isSameMediaVersion(source, current)) return
+		// The probed length the clip itself exports, so cue cut-off matches playback.
+		const sourceDuration = mutated[pieces.indexOf(source.piece)].attributes.sourceDuration
+		const cues = subtitleCues(piece, source, sourceDuration)
+		if (cues.length) mutated[index].attributes.cues = JSON.stringify(cues)
+	} catch (error) {
+		console.warn(`Subtitle cues for piece ${piece.id} skipped:`, error)
+	}
+}
+
 export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedPiece[]> {
 	// Same contract as the segment/part reads above it: a failed read must never
 	// become an empty piece list inside a full-state publish — recovery would
@@ -895,12 +921,11 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
 		const mutated = await Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
-		pieces.forEach((piece, index) => {
-			if (piece.pieceType !== 'subtitles') return
-			// gfx/subtitles plays the clip's translated lines in time with its speech.
-			const cues = subtitleCuesForPiece(piece, pieces)
-			if (cues.length) mutated[index].attributes.cues = JSON.stringify(cues)
-		})
+		await Promise.all(
+			pieces.map(async (piece, index) => {
+				if (piece.pieceType === 'subtitles') await attachSubtitleCues(piece, pieces, mutated, index)
+			})
+		)
 		return mutated
 	}
 

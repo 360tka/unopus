@@ -96,6 +96,7 @@ export const loadPieces = createAppAsyncThunk(
 	'pieces/loadPieces',
 	async (payload: LoadPiecesPayload) => {
 		const pieces = await ipcAPI.getPieces(payload.rundownId)
+		if (!Array.isArray(pieces)) throw new Error('Loading pieces failed')
 		return {
 			rundownId: payload.rundownId,
 			pieces
@@ -126,8 +127,12 @@ const piecesSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadPieces.pending, (state, action) => {
+				if (action.meta.arg.silent) {
+					// A foreground load already in flight brings fresh rows and owns recovery.
+					if (state.status !== 'pending') state.loadRequestId = action.meta.requestId
+					return
+				}
 				state.loadRequestId = action.meta.requestId
-				if (action.meta.arg.silent) return
 				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.

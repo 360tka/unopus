@@ -126,6 +126,7 @@ export const loadSegments = createAppAsyncThunk(
 	'segments/loadSegments',
 	async (payload: LoadSegmentsPayload) => {
 		const segments = await ipcAPI.getSegments({ rundownId: payload.rundownId })
+		if (!Array.isArray(segments)) throw new Error('Loading segments failed')
 		return {
 			rundownId: payload.rundownId,
 			segments
@@ -156,8 +157,12 @@ const segmentsSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadSegments.pending, (state, action) => {
+				if (action.meta.arg.silent) {
+					// A foreground load already in flight brings fresh rows and owns recovery.
+					if (state.status !== 'pending') state.loadRequestId = action.meta.requestId
+					return
+				}
 				state.loadRequestId = action.meta.requestId
-				if (action.meta.arg.silent) return
 				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.

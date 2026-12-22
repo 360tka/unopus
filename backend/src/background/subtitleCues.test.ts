@@ -1,41 +1,60 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { Piece } from './interfaces'
-import { subtitleCuesForPiece } from './subtitleCues'
+import { isSameMediaVersion, subtitleCues, subtitleSourceForPiece } from './subtitleCues'
 
 const piece = (id: string, start: number, payload: Record<string, unknown>, extra: Partial<Piece> = {}) =>
 	({ id, start, pieceType: 'video', payload, ...extra }) as unknown as Piece
 
-const transcript = (path: string, lines: { start: number; end: number; text: string }[]) =>
-	JSON.stringify({ path, field: 'fileName', words: [], lines: [], translation: { language: 'sk', lines } })
+const transcript = (path: string, lines: unknown[]) =>
+	JSON.stringify({ path, field: 'fileName', size: 100, mtime: 1700000000.5, words: [], lines: [], translation: { language: 'sk', lines } })
 
-describe('subtitleCuesForPiece', () => {
+const cuesFor = (subtitles: Piece, pieces: Piece[], sourceDuration?: number) => {
+	const source = subtitleSourceForPiece(subtitles, pieces)
+	return source ? subtitleCues(subtitles, source, sourceDuration) : []
+}
+
+describe('subtitle cues', () => {
 	const lines = [
 		{ start: 1, end: 3, text: 'Orezané preč.' },
 		{ start: 4, end: 6, text: 'Dobrý deň.' },
 		{ start: 7, end: 12, text: 'Ďakujem za pozvanie.' }
 	]
-	const clip = piece('clip', 10, {
-		fileName: 'a.mov',
-		trimIn: 3.5,
-		trimOut: 2,
-		sourceDuration: 12_000,
-		transcript: transcript('a.mov', lines)
-	})
+	const clip = piece('clip', 10, { fileName: 'a.mov', trimIn: 3.5, trimOut: 2, transcript: transcript('a.mov', lines) })
 
-	it('rebases translated file times onto the subtitles piece and drops trimmed speech', () => {
+	it('rebases translated file times onto the subtitles piece, cut by the probed length', () => {
 		const subtitles = piece('sub', 11, {}, { pieceType: 'subtitles' })
 		// file second t airs at part second 10 + t - 3.5; the piece starts at 11 → ms = (t - 4.5) * 1000
-		assert.deepEqual(subtitleCuesForPiece(subtitles, [clip, subtitles]), [
+		assert.deepEqual(cuesFor(subtitles, [clip, subtitles], 12_000), [
 			{ start: 0, end: 1500, text: 'Dobrý deň.' },
 			{ start: 2500, end: 5500, text: 'Ďakujem za pozvanie.' }
 		])
 	})
 
 	it('ignores a transcript left over from another clip, and skipped clips', () => {
-		const subtitles = piece('sub', 0, {}, { pieceType: 'subtitles' })
+		const subtitles = piece('sub', 10, {}, { pieceType: 'subtitles' })
 		const recut = piece('c2', 0, { fileName: 'b.mov', transcript: transcript('a.mov', lines) })
-		const skipped = { ...clip, skip: true } as Piece
-		assert.deepEqual(subtitleCuesForPiece(subtitles, [recut, skipped, subtitles]), [])
+		assert.deepEqual(cuesFor(subtitles, [recut, { ...clip, skip: true } as Piece, subtitles]), [])
+	})
+
+	it('captions only the clip playing at the subtitles start, never an earlier translated one', () => {
+		const subtitles = piece('sub', 20, {}, { pieceType: 'subtitles' })
+		const untranslated = piece('c3', 15, { fileName: 'c.mov' })
+		assert.deepEqual(cuesFor(subtitles, [clip, untranslated, subtitles]), [])
+		assert.deepEqual(cuesFor(piece('sub', 5, {}, { pieceType: 'subtitles' }), [clip]), [], 'clip starts later')
+	})
+
+	it('drops malformed saved lines instead of throwing', () => {
+		const subtitles = piece('sub', 10, {}, { pieceType: 'subtitles' })
+		const bad = piece('clip', 10, { fileName: 'a.mov', transcript: transcript('a.mov', [null, { start: 'x' }, { start: 1, end: 2, text: 'Ok.' }]) })
+		assert.deepEqual(cuesFor(subtitles, [bad]), [{ start: 1000, end: 2000, text: 'Ok.' }])
+	})
+
+	it('requires the same file version the translation was made for', () => {
+		const source = subtitleSourceForPiece(piece('sub', 10, {}), [clip])!
+		assert.equal(isSameMediaVersion(source, { size: 100, mtimeMs: 1700000000_400 }), true)
+		assert.equal(isSameMediaVersion(source, { size: 101, mtimeMs: 1700000000_500 }), false)
+		assert.equal(isSameMediaVersion(source, { size: 100, mtimeMs: 1700000100_000 }), false)
+		assert.equal(isSameMediaVersion(source, undefined), false)
 	})
 })
