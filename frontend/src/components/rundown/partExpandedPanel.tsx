@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Form, Stack } from 'react-bootstrap'
 import type { Part, Piece } from '~backend/background/interfaces'
 import { TypeManifestEntity } from '~backend/background/interfaces'
-import { useAppDispatch, useAppSelector } from '~/store/app'
+import { useAppDispatch, useAppSelector, useAppStore } from '~/store/app'
 import { updatePart } from '~/store/parts'
 import { errorMessage } from '~/lib/errorMessage'
 import { addNewPiece, updatePiece } from '~/store/pieces'
@@ -14,6 +14,8 @@ import { PiecePropertiesForm } from './piecePropertiesForm'
 import { ClockDurationInput } from './clockDurationInput'
 import { DeletePartButton } from './deletePartButton'
 import { filterPieceManifestsForPart, findTypeManifest, toolbarManifests } from '~/util/typeManifest'
+import { transcriptCueStartSeconds } from '~/util/newsTranscript'
+import { newsTranscript } from '~/lib/mediaApi'
 import { usePresenceFocus } from '~/hooks/usePresence'
 import { useRundownReadinessContext } from '~/hooks/RundownReadinessContext'
 import { useScriptExpand } from '~/hooks/ScriptExpandContext'
@@ -177,18 +179,84 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		}
 	}
 
-	const placePieceAtOffset = async (piece: Piece, scriptOffset: number) => {
-		const startSeconds = scriptCps > 0 ? scriptOffset / scriptCps : 0
-		try {
-			await dispatch(
+	const placementSeqRef = useRef(new Map<string, number>())
+	const store = useAppStore()
+	const scriptRef = useRef(script)
+	scriptRef.current = script
+	const readOnlyRef = useRef(readOnly)
+	readOnlyRef.current = readOnly
+	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
+		// Every placement in this panel (drops and Cue at start/end) supersedes a pending upgrade.
+		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
+		placementSeqRef.current.set(piece.id, seq)
+		// Partial patch onto the stored piece: the backend merges only supplied keys (payload deep-merged).
+		const commitStart = (start: number) => {
+			const { id, playlistId, rundownId, segmentId, partId } = piece
+			return dispatch(
 				updatePiece({
 					piece: {
-						...piece,
-						start: startSeconds,
-						payload: { ...piece.payload, scriptOffset }
-					}
+						id,
+						playlistId,
+						rundownId,
+						segmentId,
+						partId,
+						start,
+						payload: { scriptOffset }
+					} as unknown as Piece
 				})
 			).unwrap()
+		}
+		// Commit the move right away with the reading estimate, as before transcripts existed.
+		const estimate = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
+		try {
+			// The socket ack resolves with an error value on failure — only a returned piece is a commit.
+			const committed = await commitStart(estimate)
+			if (committed?.id !== piece.id) return
+		} catch (e) {
+			console.error(e)
+			return
+		}
+		if (fixedStart !== undefined) return
+
+		// Inside an inserted clip transcript: upgrade to the spoken word's real time once the Mac
+		// confirms the transcribed file is still the clip on the NAS (no same-name re-cut).
+		const scriptAtDrop = script
+		const anchor = transcriptCueStartSeconds(
+			scriptAtDrop,
+			scriptOffset,
+			pieces.filter((p) => p.id !== piece.id)
+		)
+		if (!anchor || anchor.seconds === estimate) return
+		const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
+		if (latest?.status !== 'done' || placementSeqRef.current.get(piece.id) !== seq) return
+		// The delayed result has no authority over anything that changed meanwhile: the upgrade
+		// applies only if this placement is still the stored one and the script is unchanged.
+		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
+		if (
+			!current ||
+			current.start !== estimate ||
+			current.payload?.scriptOffset !== scriptOffset ||
+			scriptRef.current !== scriptAtDrop ||
+			// The story may have become locked (on air) while the Mac answered.
+			readOnlyRef.current
+		) {
+			return
+		}
+		const again = transcriptCueStartSeconds(
+			scriptAtDrop,
+			scriptOffset,
+			store.getState().pieces.pieces.filter((p) => p.partId === piece.partId && p.id !== piece.id)
+		)
+		if (
+			again?.seconds !== anchor.seconds ||
+			again.transcript.path !== anchor.transcript.path ||
+			again.transcript.size !== latest.size ||
+			again.transcript.mtime !== latest.mtime
+		) {
+			return
+		}
+		try {
+			await commitStart(anchor.seconds)
 		} catch (e) {
 			console.error(e)
 		}
@@ -311,7 +379,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 						<Button
 							size="sm"
 							variant="outline-secondary"
-							onClick={() => void placePieceAtOffset(expandedPiece, 0)}
+							onClick={() => void placePieceAtOffset(expandedPiece, 0, 0)}
 						>
 							Cue at start
 						</Button>

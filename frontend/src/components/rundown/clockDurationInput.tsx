@@ -17,6 +17,7 @@ export function ClockDurationInput({
 	size = 'sm',
 	style,
 	disabled,
+	allowZero = false,
 	'aria-label': ariaLabel
 }: {
 	id?: string
@@ -28,10 +29,14 @@ export function ClockDurationInput({
 	size?: 'sm' | 'lg'
 	style?: React.CSSProperties
 	disabled?: boolean
+	/** Accept 00:00 as a value (a start time); durations stay > 0. */
+	allowZero?: boolean
 	'aria-label'?: string
 }) {
 	const fromProp =
-		typeof valueSeconds === 'number' && Number.isFinite(valueSeconds) && valueSeconds > 0
+		typeof valueSeconds === 'number' &&
+		Number.isFinite(valueSeconds) &&
+		(valueSeconds > 0 || (allowZero && valueSeconds === 0))
 			? formatSecondsClock(valueSeconds)
 			: ''
 	const [draft, setDraft] = useState(fromProp)
@@ -69,7 +74,7 @@ export function ClockDurationInput({
 					return
 				}
 				const parsed = parseDurationClockInput(draft)
-				if (typeof parsed === 'number' && parsed > 0) {
+				if (typeof parsed === 'number' && (parsed > 0 || (allowZero && parsed === 0))) {
 					onCommit(parsed)
 					setDraft(formatSecondsClock(parsed))
 				} else {

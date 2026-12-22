@@ -8,6 +8,7 @@ import {
 	getGfxEditorRoot,
 	getIngestMediaRoot,
 	getPreviewBaseUrl,
+	getNewsTranscriptUrl,
 	getWhisperUrl,
 	hasGfxEditorSettings
 } from '../background/media'
@@ -45,6 +46,7 @@ export function registerConfigRoutes(app: Application): void {
 			previewBaseUrl: getPreviewBaseUrl(),
 			gfxEditorBaseUrl: getGfxEditorBaseUrl(),
 			whisperUrl: getWhisperUrl() ?? '',
+			newsTranscriptConfigured: Boolean(getNewsTranscriptUrl()),
 			ingestMediaRoot: getIngestMediaRoot(),
 			// Advertise the editor only when real templates and settings persistence
 			// are available — the /preview mount itself stays up either way.
