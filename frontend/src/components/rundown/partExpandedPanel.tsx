@@ -183,7 +183,11 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number) => {
 		// Inside an inserted clip transcript: the spoken word's real time. Elsewhere: reading speed.
 		const startSeconds =
-			transcriptCueStartSeconds(script, scriptOffset, pieces) ??
+			transcriptCueStartSeconds(
+				script,
+				scriptOffset,
+				pieces.filter((p) => p.id !== piece.id)
+			) ??
 			(scriptCps > 0 ? scriptOffset / scriptCps : 0)
 		try {
 			await dispatch(

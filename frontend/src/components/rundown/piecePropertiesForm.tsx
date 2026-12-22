@@ -928,6 +928,8 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 	const formStartValue = useStore(form.store, (state) => state.values.start)
 	const formStartSeconds =
 		typeof formStartValue === 'number' && Number.isFinite(formStartValue) ? formStartValue : 0
+	// Remounts the End input so a rejected End (at or before Start) snaps back to the saved value.
+	const [endInputKey, setEndInputKey] = useState(0)
 
 	return (
 		<div className="piece-properties-form">
@@ -1094,6 +1096,7 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 											</Form.Label>
 											{/* End is a timestamp in the part, like Start; stored as duration = End - Start. */}
 											<ClockDurationInput
+												key={endInputKey}
 												id={field.name}
 												name={field.name}
 												valueSeconds={
@@ -1109,14 +1112,15 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 															: 'mm:ss'
 												}
 												onBlur={field.handleBlur}
-												onCommit={(end) =>
-													// An End at or before Start clears it (default length / until Take).
-													field.handleChange(
-														end !== null && end > formStartSeconds
-															? Math.round((end - formStartSeconds) * 100) / 100
-															: null
-													)
-												}
+												onCommit={(end) => {
+													if (end === null) {
+														field.handleChange(null)
+													} else if (end > formStartSeconds) {
+														field.handleChange(Math.round((end - formStartSeconds) * 100) / 100)
+													} else {
+														setEndInputKey((k) => k + 1)
+													}
+												}}
 											/>
 											{isWipeDefault ? (
 												<Form.Text muted className="small">

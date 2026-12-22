@@ -59,6 +59,7 @@ describe('transcriptCueStartSeconds', () => {
 	const clip = {
 		start: 2,
 		payload: {
+			fileName: saved.path,
 			trimIn: 1,
 			transcript: JSON.stringify({
 				...saved,
@@ -92,5 +93,10 @@ describe('transcriptCueStartSeconds', () => {
 			transcriptCueStartSeconds(script, at, [{ start: 0, payload: { fileName: 'a.mov' } }]),
 			undefined
 		)
+	})
+	it('ignores skipped clips and transcripts saved for a previously picked clip', () => {
+		assert.equal(transcriptCueStartSeconds(script, at, [{ ...clip, skip: true }]), undefined)
+		const repicked = { ...clip, payload: { ...clip.payload, fileName: 'other.mov' } }
+		assert.equal(transcriptCueStartSeconds(script, at, [repicked]), undefined)
 	})
 })

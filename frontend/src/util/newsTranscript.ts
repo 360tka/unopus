@@ -51,7 +51,7 @@ export function savedNewsTranscriptState(
 	return 'current'
 }
 
-type ClipLike = { start?: number | null; payload?: Record<string, unknown> | null }
+type ClipLike = { start?: number | null; skip?: boolean; payload?: Record<string, unknown> | null }
 
 /**
  * Part-relative start (seconds) for a cue dropped at `offset` inside clip transcript text in
@@ -64,9 +64,15 @@ export function transcriptCueStartSeconds(
 	clips: ClipLike[]
 ): number | undefined {
 	for (const clip of clips) {
+		if (clip.skip) continue
 		const saved = parseSavedNewsTranscript(clip.payload?.transcript)
 		const text = saved?.text?.trim()
 		if (!saved || !text || saved.words.length === 0) continue
+		// A transcript left over from a previously picked clip must not time cues for the new one.
+		const clipPath = [clip.payload?.fileName, clip.payload?.iluFile].find(
+			(value): value is string => typeof value === 'string' && value.trim() !== ''
+		)
+		if (clipPath?.trim() !== saved.path) continue
 		const at = script.indexOf(text)
 		if (at < 0 || offset < at || offset > at + text.length) continue
 		const rel = offset - at
