@@ -87,18 +87,23 @@ export function transcriptCueStartSeconds(
 		})
 		// Find each Whisper word in the text; the cue takes the word at or right after the drop.
 		let cursor = 0
-		let match = toPart(saved.words[saved.words.length - 1].end)
+		let fileSeconds = saved.words[saved.words.length - 1].end
 		for (const word of saved.words) {
 			const token = word.word.trim()
 			const pos = token ? text.indexOf(token, cursor) : -1
 			if (pos < 0) continue
 			cursor = pos + token.length
 			if (cursor > rel) {
-				match = toPart(word.start)
+				fileSeconds = word.start
 				break
 			}
 		}
-		matches.push(match)
+		// Speech trimmed away (before trimIn, after trimOut) never airs: no word time for it.
+		const trimOut = Number(clip.payload?.trimOut) || 0
+		const sourceMs = Number(clip.payload?.sourceDuration) || 0
+		const playedEnd = trimOut > 0 && sourceMs > 0 ? sourceMs / 1000 - trimOut : Infinity
+		if (fileSeconds < trimIn || fileSeconds > playedEnd) continue
+		matches.push(toPart(fileSeconds))
 	}
 	// Two clips claiming the same passage is ambiguous: use the reading estimate instead.
 	return matches.length === 1 ? matches[0] : undefined

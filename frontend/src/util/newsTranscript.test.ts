@@ -117,4 +117,12 @@ describe('transcriptCueStartSeconds', () => {
 		const fieldless = { ...clip, payload: { ...clip.payload, transcript: JSON.stringify(t) } }
 		assert.equal(transcriptCueStartSeconds(script, at, [fieldless]), undefined)
 	})
+	it('gives no word time for speech the clip trims away', () => {
+		const lateIn = { ...clip, payload: { ...clip.payload, trimIn: 1.8 } }
+		assert.equal(transcriptCueStartSeconds(script, at, [lateIn]), undefined)
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda '.length, [lateIn])?.seconds, 2.2)
+		const earlyOut = { ...clip, payload: { ...clip.payload, trimOut: 1.5, sourceDuration: 4000 } }
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda dnes schválila '.length, [earlyOut]), undefined)
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda '.length, [earlyOut])?.seconds, 3)
+	})
 })

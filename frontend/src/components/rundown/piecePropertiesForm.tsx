@@ -323,8 +323,10 @@ function NewsTranscriptPanel({
 				throw new Error('The clip changed since it was transcribed — fetching a new transcript')
 			}
 			// Another editor may have saved a different clip on this piece during that request.
-			const stored = store.getState().pieces.pieces.find((p) => p.id === piece.id)?.payload?.[fieldId]
-			if (typeof stored !== 'string' || stored.trim() !== clipPath) {
+			const storedPiece = store.getState().pieces.pieces.find((p) => p.id === piece.id)
+			const stored = storedPiece?.payload?.[fieldId]
+			// Same story too: timings and the script append must land on the same story.
+			if (storedPiece?.partId !== piece.partId || typeof stored !== 'string' || stored.trim() !== clipPath) {
 				throw new Error('The clip on this piece changed — transcript not inserted')
 			}
 			// The story may have been locked on air during that request: write nothing then.
