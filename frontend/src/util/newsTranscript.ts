@@ -64,6 +64,7 @@ export function transcriptCueStartSeconds(
 	offset: number,
 	clips: ClipLike[]
 ): { seconds: number; transcript: SavedNewsTranscript } | undefined {
+	const matches: { seconds: number; transcript: SavedNewsTranscript }[] = []
 	for (const clip of clips) {
 		if (clip.skip) continue
 		const saved = parseSavedNewsTranscript(clip.payload?.transcript)
@@ -84,14 +85,19 @@ export function transcriptCueStartSeconds(
 		})
 		// Find each Whisper word in the text; the cue takes the word at or right after the drop.
 		let cursor = 0
+		let match = toPart(saved.words[saved.words.length - 1].end)
 		for (const word of saved.words) {
 			const token = word.word.trim()
 			const pos = token ? text.indexOf(token, cursor) : -1
 			if (pos < 0) continue
 			cursor = pos + token.length
-			if (cursor > rel) return toPart(word.start)
+			if (cursor > rel) {
+				match = toPart(word.start)
+				break
+			}
 		}
-		return toPart(saved.words[saved.words.length - 1].end)
+		matches.push(match)
 	}
-	return undefined
+	// Two clips claiming the same passage is ambiguous: use the reading estimate instead.
+	return matches.length === 1 ? matches[0] : undefined
 }

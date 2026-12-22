@@ -99,4 +99,8 @@ describe('transcriptCueStartSeconds', () => {
 		const repicked = { ...clip, payload: { ...clip.payload, fileName: 'other.mov' } }
 		assert.equal(transcriptCueStartSeconds(script, at, [repicked]), undefined)
 	})
+	it('is ambiguous when two clips carry the same passage', () => {
+		const twin = { ...clip, start: 7 }
+		assert.equal(transcriptCueStartSeconds(script, at, [clip, twin]), undefined)
+	})
 })

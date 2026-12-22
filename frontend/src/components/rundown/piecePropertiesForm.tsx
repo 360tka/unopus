@@ -300,6 +300,12 @@ function NewsTranscriptPanel({
 	}
 
 	const done = result?.status === 'done' ? result : undefined
+	// Timings are written straight to the stored piece: only for the clip it has saved, not an unsaved pick.
+	const committedPaths = [
+		latestRef.current.piece.payload?.fileName,
+		latestRef.current.piece.payload?.iluFile
+	].map((value) => (typeof value === 'string' ? value.trim() : ''))
+	const clipCommitted = committedPaths.includes(clipPath)
 	const savedState = savedNewsTranscriptState(
 		parseSavedNewsTranscript(latestRef.current.piece.payload?.transcript),
 		clipPath,
@@ -307,7 +313,7 @@ function NewsTranscriptPanel({
 	)
 
 	const insert = async () => {
-		if (!done) return
+		if (!done || !clipCommitted) return
 		setSaving(true)
 		try {
 			const transcript: SavedNewsTranscript = {
@@ -390,11 +396,14 @@ function NewsTranscriptPanel({
 						variant="outline-secondary"
 						size="sm"
 						className="mt-1"
-						disabled={saving}
+						disabled={saving || !clipCommitted}
 						onClick={() => void insert()}
 					>
 						{saving ? <Spinner animation="border" size="sm" /> : 'Insert into script'}
 					</Button>
+					{!clipCommitted && (
+						<div className="text-muted">Save the clip selection first.</div>
+					)}
 				</div>
 			)}
 		</div>

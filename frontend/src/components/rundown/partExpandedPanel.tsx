@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Form, Stack } from 'react-bootstrap'
 import type { Part, Piece } from '~backend/background/interfaces'
 import { TypeManifestEntity } from '~backend/background/interfaces'
-import { useAppDispatch, useAppSelector } from '~/store/app'
+import { useAppDispatch, useAppSelector, useAppStore } from '~/store/app'
 import { updatePart } from '~/store/parts'
 import { errorMessage } from '~/lib/errorMessage'
 import { addNewPiece, updatePiece } from '~/store/pieces'
@@ -180,6 +180,9 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 	}
 
 	const placementSeqRef = useRef(new Map<string, number>())
+	const store = useAppStore()
+	const scriptRef = useRef(script)
+	scriptRef.current = script
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
 		// Latest placement per piece wins: a slow freshness check must not overwrite a newer move.
 		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
@@ -197,23 +200,31 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 				: undefined
 		if (anchor) {
 			const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
+			if (placementSeqRef.current.get(piece.id) !== seq) return
+			// The script or clips may have changed during the check: recompute and require the same answer.
+			const again = transcriptCueStartSeconds(
+				scriptRef.current,
+				scriptOffset,
+				store.getState().pieces.pieces.filter((p) => p.partId === piece.partId && p.id !== piece.id)
+			)
 			if (
 				latest?.status === 'done' &&
 				latest.size === anchor.transcript.size &&
-				latest.mtime === anchor.transcript.mtime
+				latest.mtime === anchor.transcript.mtime &&
+				again?.seconds === anchor.seconds &&
+				again.transcript.path === anchor.transcript.path
 			) {
 				startSeconds = anchor.seconds
 			}
-			if (placementSeqRef.current.get(piece.id) !== seq) return
 		}
+		// Send only the placement onto the latest stored piece: a form save that landed meanwhile
+		// keeps its name, duration and payload (payload is deep-merged on the backend).
+		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
+		if (!current) return
 		try {
 			await dispatch(
 				updatePiece({
-					piece: {
-						...piece,
-						start: startSeconds,
-						payload: { ...piece.payload, scriptOffset }
-					}
+					piece: { ...current, start: startSeconds, payload: { scriptOffset } }
 				})
 			).unwrap()
 		} catch (e) {
