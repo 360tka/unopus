@@ -116,6 +116,8 @@ export type NewsTranscript = {
 	text: string
 	lines: { start: number; end: number; text: string }[]
 	words: { start: number; end: number; word: string; probability?: number }[]
+	/** Slovak lines with the original line timings (AI Reels `translate`). */
+	translation?: { language: string; lines: { start: number; end: number; text: string }[] }
 }
 
 export type NewsTranscriptResponse = {

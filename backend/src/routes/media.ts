@@ -167,14 +167,16 @@ export function registerMediaRoutes(app: Application): void {
 
 		const url = new URL(baseUrl)
 		url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/news/transcript`
+		// Clips are always asked for a Slovak translation too (gfx/subtitles); Slovak clips cost nothing.
 		if (!isPost) {
 			url.searchParams.set('path', mediaPath)
+			url.searchParams.set('translate', '1')
 		}
 		try {
 			const response = await fetch(url, {
 				method: req.method,
 				...(isPost
-					? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: mediaPath }) }
+					? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: mediaPath, translate: true }) }
 					: {}),
 				signal: AbortSignal.timeout(NEWS_TRANSCRIPT_TIMEOUT_MS)
 			})
