@@ -268,7 +268,9 @@ export const mutations = {
 						throw new Error('Copying the segments into the rundown failed')
 					}
 
-					if (sourceRundown.isTemplate) {
+					// Generating a show from a template moves its clips to the show's day; duplicating
+					// a template (copy stays a template) keeps its reference clips as they are.
+					if (sourceRundown.isTemplate && !createArgs.isTemplate) {
 						await rebaseTemplateClipsToRundownDay(newRundown.id)
 					}
 

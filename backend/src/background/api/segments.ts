@@ -285,7 +285,11 @@ export async function wakeReleasedSources(released: string[]): Promise<void> {
 	// Dependencies just cleared — republish any rundown whose full update was
 	// held back while they were pending. Best-effort: failure leaves the next
 	// operator edit to carry the metadata; the stories are already safe.
-	for (const [rundownId, updateOnly] of [...pendingRundownRepublish]) {
+	// Snapshot ids only: an earlier republish below can await, and an ordinary save may
+	// upgrade a later entry's mode meanwhile — read the live mode right before consuming it.
+	for (const rundownId of [...pendingRundownRepublish.keys()]) {
+		const updateOnly = pendingRundownRepublish.get(rundownId)
+		if (updateOnly === undefined) continue
 		pendingRundownRepublish.delete(rundownId)
 		try {
 			const { result, error: readError } = await rundownMutations.read({ id: rundownId })
