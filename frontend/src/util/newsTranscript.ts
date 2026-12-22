@@ -55,14 +55,15 @@ type ClipLike = { start?: number | null; skip?: boolean; payload?: Record<string
 
 /**
  * Part-relative start (seconds) for a cue dropped at `offset` inside clip transcript text in
- * `script`: clip start + (spoken word time - trimIn). Undefined when the offset is not inside
+ * `script`: clip start + (spoken word time - trimIn), plus the transcript it came from so the
+ * caller can confirm that file version is still current. Undefined when the offset is not inside
  * an inserted transcript (callers fall back to the reading-speed estimate).
  */
 export function transcriptCueStartSeconds(
 	script: string,
 	offset: number,
 	clips: ClipLike[]
-): number | undefined {
+): { seconds: number; transcript: SavedNewsTranscript } | undefined {
 	for (const clip of clips) {
 		if (clip.skip) continue
 		const saved = parseSavedNewsTranscript(clip.payload?.transcript)
@@ -77,8 +78,10 @@ export function transcriptCueStartSeconds(
 		if (at < 0 || offset < at || offset > at + text.length) continue
 		const rel = offset - at
 		const trimIn = Number(clip.payload?.trimIn) || 0
-		const toPart = (fileSeconds: number) =>
-			Math.max(0, Math.round(((clip.start ?? 0) + fileSeconds - trimIn) * 100) / 100)
+		const toPart = (fileSeconds: number) => ({
+			seconds: Math.max(0, Math.round(((clip.start ?? 0) + fileSeconds - trimIn) * 100) / 100),
+			transcript: saved
+		})
 		// Find each Whisper word in the text; the cue takes the word at or right after the drop.
 		let cursor = 0
 		for (const word of saved.words) {

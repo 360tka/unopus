@@ -34,7 +34,9 @@ export function ClockDurationInput({
 	'aria-label'?: string
 }) {
 	const fromProp =
-		typeof valueSeconds === 'number' && Number.isFinite(valueSeconds) && valueSeconds > 0
+		typeof valueSeconds === 'number' &&
+		Number.isFinite(valueSeconds) &&
+		(valueSeconds > 0 || (allowZero && valueSeconds === 0))
 			? formatSecondsClock(valueSeconds)
 			: ''
 	const [draft, setDraft] = useState(fromProp)

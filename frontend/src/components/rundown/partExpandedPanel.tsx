@@ -15,6 +15,7 @@ import { ClockDurationInput } from './clockDurationInput'
 import { DeletePartButton } from './deletePartButton'
 import { filterPieceManifestsForPart, findTypeManifest, toolbarManifests } from '~/util/typeManifest'
 import { transcriptCueStartSeconds } from '~/util/newsTranscript'
+import { newsTranscript } from '~/lib/mediaApi'
 import { usePresenceFocus } from '~/hooks/usePresence'
 import { useRundownReadinessContext } from '~/hooks/RundownReadinessContext'
 import { useScriptExpand } from '~/hooks/ScriptExpandContext'
@@ -178,15 +179,28 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		}
 	}
 
-	const placePieceAtOffset = async (piece: Piece, scriptOffset: number) => {
-		// Inside an inserted clip transcript: the spoken word's real time. Elsewhere: reading speed.
-		const startSeconds =
-			transcriptCueStartSeconds(
-				script,
-				scriptOffset,
-				pieces.filter((p) => p.id !== piece.id)
-			) ??
-			(scriptCps > 0 ? scriptOffset / scriptCps : 0)
+	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
+		let startSeconds = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
+		// Inside an inserted clip transcript: the spoken word's real time, but only while the Mac
+		// confirms the transcribed file version is still the clip on the NAS (no same-name re-cut).
+		const anchor =
+			fixedStart === undefined
+				? transcriptCueStartSeconds(
+						script,
+						scriptOffset,
+						pieces.filter((p) => p.id !== piece.id)
+					)
+				: undefined
+		if (anchor) {
+			const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
+			if (
+				latest?.status === 'done' &&
+				latest.size === anchor.transcript.size &&
+				latest.mtime === anchor.transcript.mtime
+			) {
+				startSeconds = anchor.seconds
+			}
+		}
 		try {
 			await dispatch(
 				updatePiece({
@@ -319,7 +333,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 						<Button
 							size="sm"
 							variant="outline-secondary"
-							onClick={() => void placePieceAtOffset(expandedPiece, 0)}
+							onClick={() => void placePieceAtOffset(expandedPiece, 0, 0)}
 						>
 							Cue at start
 						</Button>

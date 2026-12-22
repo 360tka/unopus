@@ -77,14 +77,14 @@ describe('transcriptCueStartSeconds', () => {
 	const at = script.indexOf(text)
 
 	it('maps a drop before a word to that word: clip start + word time - trimIn', () => {
-		assert.equal(transcriptCueStartSeconds(script, at, [clip]), 2.5)
-		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda dnes '.length, [clip]), 3.4)
+		assert.equal(transcriptCueStartSeconds(script, at, [clip])?.seconds, 2.5)
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda dnes '.length, [clip])?.seconds, 3.4)
 	})
 	it('maps a drop right after a word (before the space) to the next word', () => {
-		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda'.length, [clip]), 3)
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda'.length, [clip])?.seconds, 3)
 	})
 	it('uses the last word end at the end of the transcript', () => {
-		assert.equal(transcriptCueStartSeconds(script, at + text.length, [clip]), 4.6)
+		assert.equal(transcriptCueStartSeconds(script, at + text.length, [clip])?.seconds, 4.6)
 	})
 	it('falls back outside the transcript, when edited away, or without saved text', () => {
 		assert.equal(transcriptCueStartSeconds(script, 3, [clip]), undefined)

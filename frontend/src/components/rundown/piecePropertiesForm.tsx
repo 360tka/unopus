@@ -322,14 +322,18 @@ function NewsTranscriptPanel({
 			const latestPiece = latestRef.current.piece
 			const transcriptJson = JSON.stringify(transcript)
 			// Payload is deep-merged on the backend: only `transcript` changes.
-			await dispatch(updatePiece({ piece: { ...latestPiece, payload: { transcript: transcriptJson } } })).unwrap()
+			// The socket ack resolves with an error value on failure — only a returned entity is a commit.
+			const savedPiece = await dispatch(
+				updatePiece({ piece: { ...latestPiece, payload: { transcript: transcriptJson } } })
+			).unwrap()
+			if (savedPiece?.id !== latestPiece.id) throw new Error('Saving the word timings on the clip failed')
 			onSaved(transcriptJson)
 			const text = (done.text ?? '').trim()
 			const latestPart = latestRef.current.part
 			// Retry-safe: a repeat click (or a retry after a failed script write) never adds a second copy.
 			const appendText = Boolean(latestPart && text && !latestPart.script?.includes(text))
 			if (latestPart && appendText) {
-				await dispatch(
+				const savedPart = await dispatch(
 					updatePart({
 						part: {
 							...latestPart,
@@ -337,6 +341,7 @@ function NewsTranscriptPanel({
 						}
 					})
 				).unwrap()
+				if (savedPart?.id !== latestPart.id) throw new Error('Adding the text to the story script failed')
 			}
 			toasts.show({
 				headerContent: 'Clip transcript',
