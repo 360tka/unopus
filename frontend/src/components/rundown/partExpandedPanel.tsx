@@ -179,53 +179,14 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		}
 	}
 
-	const placementSeqRef = useRef(new Map<string, number>())
 	const store = useAppStore()
 	const scriptRef = useRef(script)
 	scriptRef.current = script
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
-		// Latest placement per piece wins: a slow freshness check must not overwrite a newer move.
-		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
-		placementSeqRef.current.set(piece.id, seq)
-		let startSeconds = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
-		// Inside an inserted clip transcript: the spoken word's real time, but only while the Mac
-		// confirms the transcribed file version is still the clip on the NAS (no same-name re-cut).
-		const anchor =
-			fixedStart === undefined
-				? transcriptCueStartSeconds(
-						script,
-						scriptOffset,
-						pieces.filter((p) => p.id !== piece.id)
-					)
-				: undefined
-		if (anchor) {
-			const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
-			if (placementSeqRef.current.get(piece.id) !== seq) return
-			// The script or clips may have changed during the check: recompute and require the same answer.
-			const again = transcriptCueStartSeconds(
-				scriptRef.current,
-				scriptOffset,
-				store.getState().pieces.pieces.filter((p) => p.partId === piece.partId && p.id !== piece.id)
-			)
-			if (
-				latest?.status === 'done' &&
-				latest.size === anchor.transcript.size &&
-				latest.mtime === anchor.transcript.mtime &&
-				again?.seconds === anchor.seconds &&
-				again.transcript.path === anchor.transcript.path &&
-				again.transcript.size === latest.size &&
-				again.transcript.mtime === latest.mtime
-			) {
-				startSeconds = anchor.seconds
-			}
-		}
-		// Send only the placement onto the latest stored piece: a form save that landed meanwhile
-		// keeps its name, duration and payload (payload is deep-merged on the backend).
-		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
-		if (!current) return
-		const { id, playlistId, rundownId, segmentId, partId } = current
-		try {
-			await dispatch(
+		// Partial patch onto the stored piece: the backend merges only supplied keys (payload deep-merged).
+		const commitStart = (start: number) => {
+			const { id, playlistId, rundownId, segmentId, partId } = piece
+			return dispatch(
 				updatePiece({
 					piece: {
 						id,
@@ -233,11 +194,59 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 						rundownId,
 						segmentId,
 						partId,
-						start: startSeconds,
+						start,
 						payload: { scriptOffset }
-					} as unknown as Piece // partial patch: the backend merges only supplied keys
+					} as unknown as Piece
 				})
 			).unwrap()
+		}
+		// Commit the move right away with the reading estimate, as before transcripts existed.
+		const estimate = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
+		try {
+			await commitStart(estimate)
+		} catch (e) {
+			console.error(e)
+			return
+		}
+		if (fixedStart !== undefined) return
+
+		// Inside an inserted clip transcript: upgrade to the spoken word's real time once the Mac
+		// confirms the transcribed file is still the clip on the NAS (no same-name re-cut).
+		const scriptAtDrop = script
+		const anchor = transcriptCueStartSeconds(
+			scriptAtDrop,
+			scriptOffset,
+			pieces.filter((p) => p.id !== piece.id)
+		)
+		if (!anchor || anchor.seconds === estimate) return
+		const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
+		if (latest?.status !== 'done') return
+		// The delayed result has no authority over anything that changed meanwhile: the upgrade
+		// applies only if this placement is still the stored one and the script is unchanged.
+		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
+		if (
+			!current ||
+			current.start !== estimate ||
+			current.payload?.scriptOffset !== scriptOffset ||
+			scriptRef.current !== scriptAtDrop
+		) {
+			return
+		}
+		const again = transcriptCueStartSeconds(
+			scriptAtDrop,
+			scriptOffset,
+			store.getState().pieces.pieces.filter((p) => p.partId === piece.partId && p.id !== piece.id)
+		)
+		if (
+			again?.seconds !== anchor.seconds ||
+			again.transcript.path !== anchor.transcript.path ||
+			again.transcript.size !== latest.size ||
+			again.transcript.mtime !== latest.mtime
+		) {
+			return
+		}
+		try {
+			await commitStart(anchor.seconds)
 		} catch (e) {
 			console.error(e)
 		}
