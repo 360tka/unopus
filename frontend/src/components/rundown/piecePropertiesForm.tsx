@@ -327,6 +327,10 @@ function NewsTranscriptPanel({
 			if (typeof stored !== 'string' || stored.trim() !== clipPath) {
 				throw new Error('The clip on this piece changed — transcript not inserted')
 			}
+			// The story may have been locked on air during that request: write nothing then.
+			if (store.getState().playout.byRundownId[piece.rundownId]?.lockedPartIds.includes(piece.partId)) {
+				throw new Error('The story is locked on air — transcript not inserted')
+			}
 			const transcript: SavedNewsTranscript = {
 				path: clipPath,
 				field: fieldId,
@@ -1156,10 +1160,10 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 												}
 												onBlur={field.handleBlur}
 												onCommit={(end) => {
-													if (end === null) {
-														field.handleChange(null)
-													} else if (end > formStartSeconds) {
-														field.handleChange(Math.round((end - formStartSeconds) * 100) / 100)
+													const length =
+														end === null ? null : Math.round((end - formStartSeconds) * 100) / 100
+													if (length === null || length > 0) {
+														field.handleChange(length)
 													} else {
 														setEndInputKey((k) => k + 1)
 													}
