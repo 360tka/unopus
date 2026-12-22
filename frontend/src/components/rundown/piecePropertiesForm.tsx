@@ -247,6 +247,9 @@ function NewsTranscriptPanel({
 	latestRef.current = { piece: storePiece ?? piece, part }
 	const [configured, setConfigured] = useState(false)
 	const [result, setResult] = useState<NewsTranscriptResponse | null>(null)
+	// Bumped to poll again, e.g. when the clip was re-cut after its transcript was shown.
+	const [pollKey, setPollKey] = useState(0)
+	const store = useAppStore()
 	const [saving, setSaving] = useState(false)
 	const clipPath = path.trim()
 
@@ -293,7 +296,7 @@ function NewsTranscriptPanel({
 			cancelled = true
 			clearTimeout(timer)
 		}
-	}, [configured, clipPath])
+	}, [configured, clipPath, pollKey])
 
 	if (!configured || !clipPath) {
 		return null
@@ -313,6 +316,12 @@ function NewsTranscriptPanel({
 		if (!done || !clipCommitted) return
 		setSaving(true)
 		try {
+			// The shown result may predate a same-name re-cut: confirm it is still the file on the NAS.
+			const fresh = await newsTranscript(clipPath, 'GET')
+			if (fresh.status !== 'done' || fresh.size !== done.size || fresh.mtime !== done.mtime) {
+				setPollKey((k) => k + 1)
+				throw new Error('The clip changed since it was transcribed — fetching a new transcript')
+			}
 			const transcript: SavedNewsTranscript = {
 				path: clipPath,
 				field: fieldId,
@@ -342,8 +351,14 @@ function NewsTranscriptPanel({
 			if (savedPiece?.id !== id) throw new Error('Saving the word timings on the clip failed')
 			const text = (done.text ?? '').trim()
 			const latestPart = latestRef.current.part
+			// The story may have been locked on air while the clip write was in flight.
+			const locked = Boolean(
+				store.getState().playout.byRundownId[rundownId]?.lockedPartIds.includes(partId)
+			)
 			// Retry-safe: a repeat click (or a retry after a failed script write) never adds a second copy.
-			const appendText = Boolean(latestPart && text && !latestPart.script?.includes(text))
+			const appendText = Boolean(
+				latestPart && text && !locked && !latestPart.script?.includes(text)
+			)
 			if (latestPart && appendText) {
 				const savedPart = await dispatch(
 					updatePart({
@@ -360,7 +375,9 @@ function NewsTranscriptPanel({
 				bodyContent:
 					appendText
 						? 'Word timings saved on the clip and text added to the story script'
-						: 'Word timings saved on the clip'
+						: locked
+							? 'Word timings saved on the clip; the story is locked on air, so the text was not added'
+							: 'Word timings saved on the clip'
 			})
 		} catch (e) {
 			console.error(e)

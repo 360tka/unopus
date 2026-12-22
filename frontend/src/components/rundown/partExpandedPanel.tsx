@@ -209,7 +209,9 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		// Commit the move right away with the reading estimate, as before transcripts existed.
 		const estimate = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
 		try {
-			await commitStart(estimate)
+			// The socket ack resolves with an error value on failure — only a returned piece is a commit.
+			const committed = await commitStart(estimate)
+			if (committed?.id !== piece.id) return
 		} catch (e) {
 			console.error(e)
 			return
