@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import Container from 'react-bootstrap/esm/Container'
 import Nav from 'react-bootstrap/esm/Nav'
 import Navbar from 'react-bootstrap/esm/Navbar'
@@ -13,7 +14,6 @@ import { Button, Stack } from 'react-bootstrap'
 import { usePartInsertTarget } from '~/hooks/usePartInsertTarget'
 import { PartTypeButtons } from './sidebar/partTypeButtons'
 import { resolvePartOnAirDuration } from '~/util/pieceDuration'
-import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
 import { useMemo, useState } from 'react'
 import { RundownPropertiesModal } from './rundownPropertiesModal'
 import { SyncControl } from './syncControl'
@@ -28,12 +28,8 @@ export function RundownNavbar({ rundown }: { rundown: Rundown }) {
 		state.pieces.pieces.filter((p) => p.rundownId === rundown.id)
 	)
 	const userRole = useAppSelector((s) => s.auth.user?.role)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const settings = useAppSelector((s) => s.settings.settings)
-	const scriptCps = resolveEffectiveScriptCps({
-		userScriptCps,
-		settingsCps: settings?.scriptCps
-	})
+	const scriptCps = useRundownScriptCps(rundown.id)
 	const durationOpts = useMemo(
 		() => ({
 			scriptCps,

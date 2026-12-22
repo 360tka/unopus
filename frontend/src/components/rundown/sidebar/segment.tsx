@@ -1,3 +1,4 @@
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { createSelector } from '@reduxjs/toolkit'
 import { useMemo, useRef, useState } from 'react'
@@ -22,7 +23,6 @@ import { usePartInsertTarget } from '~/hooks/usePartInsertTarget'
 import { matchesStoryFilter, useStoryFilter } from '~/hooks/StoryFilterContext'
 import { computeInsertRank } from '~/util/lib'
 import { resolvePartOnAirDuration } from '~/util/pieceDuration'
-import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
 import { canEditRundown } from '~/util/roles'
 
 const selectAllParts = (state: RootState) => state.parts.parts
@@ -63,12 +63,8 @@ export function SidebarSegment({ segment }: { segment: Segment }) {
 		(s) => s.playout.byRundownId[segment.rundownId]?.currentSegmentId === segment.id
 	)
 	const allPieces = useAppSelector(selectAllPieces)
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
 	const settings = useAppSelector((s) => s.settings.settings)
-	const scriptCps = resolveEffectiveScriptCps({
-		userScriptCps,
-		settingsCps: settings?.scriptCps
-	})
+	const scriptCps = useRundownScriptCps(segment.rundownId)
 	const durationOpts = {
 		scriptCps,
 		defaultDurationMode: settings?.iluDurationMode ?? ('auto' as const)

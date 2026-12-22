@@ -257,9 +257,11 @@ function probeSegmentRaw(segmentId: string): SegmentProbe {
 
 // Rundown-level publishes deferred behind cross-rundown move dependencies:
 // re-attempted exactly when the blocking obligations clear.
-const pendingRundownRepublish = new Set<string>()
-export function markRundownRepublishPending(rundownId: string): void {
-	pendingRundownRepublish.add(rundownId)
+// Value = update-only (presenter follow-up). Any ordinary save marking the same rundown
+// wins, so its create recovery is kept.
+const pendingRundownRepublish = new Map<string, boolean>()
+export function markRundownRepublishPending(rundownId: string, updateOnly = false): void {
+	pendingRundownRepublish.set(rundownId, (pendingRundownRepublish.get(rundownId) ?? true) && updateOnly)
 }
 export function clearRundownRepublishPending(rundownId: string): void {
 	pendingRundownRepublish.delete(rundownId)
@@ -283,24 +285,28 @@ export async function wakeReleasedSources(released: string[]): Promise<void> {
 	// Dependencies just cleared — republish any rundown whose full update was
 	// held back while they were pending. Best-effort: failure leaves the next
 	// operator edit to carry the metadata; the stories are already safe.
-	for (const rundownId of [...pendingRundownRepublish]) {
+	// Snapshot ids only: an earlier republish below can await, and an ordinary save may
+	// upgrade a later entry's mode meanwhile — read the live mode right before consuming it.
+	for (const rundownId of [...pendingRundownRepublish.keys()]) {
+		const updateOnly = pendingRundownRepublish.get(rundownId)
+		if (updateOnly === undefined) continue
 		pendingRundownRepublish.delete(rundownId)
 		try {
 			const { result, error: readError } = await rundownMutations.read({ id: rundownId })
 			if (!result && readError) {
 				// The read itself failed — nothing is proven about the rundown, so
 				// the republish stays pending for the next wake.
-				pendingRundownRepublish.add(rundownId)
+				markRundownRepublishPending(rundownId, updateOnly)
 				continue
 			}
 			if (result && !Array.isArray(result) && result.sync && !result.isTemplate) {
-				await sendRundownDiffToCore(result, result)
+				await sendRundownDiffToCore(result, result, { updateOnly })
 			}
 		} catch (error) {
 			console.error('Deferred rundown republish failed', rundownId, error)
 			// Not delivered — stay pending so the next wake retries instead of the
 			// rundown metadata going stale until an unrelated successful publish.
-			pendingRundownRepublish.add(rundownId)
+			markRundownRepublishPending(rundownId, updateOnly)
 		}
 	}
 }

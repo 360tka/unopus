@@ -6,7 +6,7 @@ import {
 	planStoryDurationSync,
 	type StoryDurationPiece
 } from './storyDuration.js'
-import { resolveEffectiveScriptCps } from './scriptReadingTime.js'
+import { resolveRundownScriptCps } from './rundownScriptCps.js'
 
 /** Serialize duration sync per story so concurrent saves cannot clobber each other. */
 const syncTailByPartId = new Map<string, Promise<void>>()
@@ -171,10 +171,7 @@ function applyPartDuration(partId: string, duration: number, force: boolean): vo
  * Internal sync implementation that runs inside the per-part queue.
  * Computes and persists inherited durations within a transaction.
  */
-async function syncStoryDurationsForPartLocked(
-	partId: string,
-	options?: { editorScriptCps?: number | null }
-): Promise<void> {
+async function syncStoryDurationsForPartLocked(partId: string): Promise<void> {
 	if (beforeLocked) {
 		await beforeLocked(partId)
 	}
@@ -185,7 +182,7 @@ async function syncStoryDurationsForPartLocked(
 	}
 
 	const settings = readApplicationSettingsSync()
-	const scriptCps = resolveEffectiveScriptCps(options?.editorScriptCps, settings?.scriptCps)
+	const scriptCps = resolveRundownScriptCps(part.rundownId)
 	const pieces = readPiecesForPart(partId).map(
 		(piece): StoryDurationPiece => ({
 			id: piece.id,
@@ -254,12 +251,9 @@ async function syncStoryDurationsForPartLocked(
 }
 
 /** Persist inherited story/piece durations after a part or piece edit. */
-export function syncStoryDurationsForPart(
-	partId: string,
-	options?: { editorScriptCps?: number | null }
-): Promise<void> {
+export function syncStoryDurationsForPart(partId: string): Promise<void> {
 	const previous = syncTailByPartId.get(partId) ?? Promise.resolve()
-	const run = previous.then(() => syncStoryDurationsForPartLocked(partId, options))
+	const run = previous.then(() => syncStoryDurationsForPartLocked(partId))
 	const tail = run.catch(() => undefined)
 	syncTailByPartId.set(partId, tail)
 	void tail.then(() => {

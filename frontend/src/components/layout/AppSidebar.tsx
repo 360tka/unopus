@@ -75,6 +75,31 @@ export function AppSidebar() {
 		? rundowns.find((r) => r.id === currentRundownId)
 		: undefined
 
+	// Non-template rundowns set to air today, earliest first. Re-render at local midnight.
+	// The tick always changes, so the timer re-arms even if it fires early (clock moved back).
+	const [midnightTick, setMidnightTick] = useState(0)
+	const todayStart = new Date().setHours(0, 0, 0, 0)
+	useEffect(() => {
+		const next = new Date()
+		next.setHours(24, 0, 0, 0)
+		const timer = window.setTimeout(
+			() => setMidnightTick((t) => t + 1),
+			Math.max(1000, next.getTime() - Date.now())
+		)
+		return () => window.clearTimeout(timer)
+	}, [midnightTick])
+	// Next local midnight, not +24h — DST days are 23/25 hours long.
+	const todayEnd = new Date(todayStart).setDate(new Date(todayStart).getDate() + 1)
+	const todaysRundowns = rundowns
+		.filter(
+			(r) =>
+				!r.isTemplate &&
+				typeof r.expectedStartTime === 'number' &&
+				r.expectedStartTime >= todayStart &&
+				r.expectedStartTime < todayEnd
+		)
+		.sort((a, b) => (a.expectedStartTime ?? 0) - (b.expectedStartTime ?? 0))
+
 	const isHome = Boolean(matchRoute({ to: '/' }))
 	const isSettings = Boolean(matchRoute({ to: '/settings', fuzzy: true }))
 	const isUsers = Boolean(matchRoute({ to: '/settings/users' }))
@@ -200,7 +225,8 @@ export function AppSidebar() {
 			disabled: !canEdit,
 			title: canEdit ? 'Import rundown from a JSON file' : 'Viewer role — read-only'
 		},
-		...(currentRundown
+		// Already listed under Dnes — don't repeat it here.
+		...(currentRundown && !todaysRundowns.some((r) => r.id === currentRundown.id)
 			? [
 					{
 						id: 'current',
@@ -228,6 +254,16 @@ export function AppSidebar() {
 			title: 'Templates'
 		}
 	]
+
+	const todayItems: NavItem[] = todaysRundowns.map((r) => ({
+		id: `today-${r.id}`,
+		label: `${new Date(r.expectedStartTime ?? 0).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${r.name}`,
+		icon: <IconCalendarShow size={16} />,
+		to: '/rundown/$rundownId',
+		params: { rundownId: r.id },
+		active: isRundownEditor && currentRundownId === r.id,
+		title: r.name
+	}))
 
 	const systemItems: NavItem[] = [
 		{
@@ -313,6 +349,9 @@ export function AppSidebar() {
 			</button>
 
 			<nav className="app-sidebar__nav">
+				{todayItems.length > 0 ? (
+					<SidebarSection title="Dnes" collapsed={sidebarCollapsed} items={todayItems} />
+				) : null}
 				<SidebarSection title="Rundown" collapsed={sidebarCollapsed} items={rundownItems} />
 				<SidebarSection title="Systém" collapsed={sidebarCollapsed} items={systemItems} />
 			</nav>

@@ -1,19 +1,18 @@
-import { formatScriptReadingEstimate, resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
-import { useAppSelector } from '~/store/app'
-import { useMemo } from 'react'
+import { formatScriptReadingEstimate } from '~/util/scriptReadingTime'
+import { useRundownScriptCps } from '~/hooks/useRundownScriptCps'
 
 /**
  * Live mm:ss reading-time counter for script / voiceover text fields.
- * CPS comes from the signed-in user's profile, else ApplicationSettings.scriptCps.
+ * CPS comes from the rundown's presenter, else ApplicationSettings.scriptCps.
  */
-export function ScriptReadingCounter({ text }: { text: string | undefined | null }) {
-	const userScriptCps = useAppSelector((s) => s.auth.user?.scriptCps)
-	const settingsCps = useAppSelector((s) => s.settings.settings?.scriptCps)
-
-	const cps = useMemo(
-		() => resolveEffectiveScriptCps({ userScriptCps, settingsCps }),
-		[userScriptCps, settingsCps]
-	)
+export function ScriptReadingCounter({
+	text,
+	rundownId
+}: {
+	text: string | undefined | null
+	rundownId: string
+}) {
+	const cps = useRundownScriptCps(rundownId)
 
 	const estimate = formatScriptReadingEstimate(text, cps)
 

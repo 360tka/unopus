@@ -1,3 +1,4 @@
+import { broadcastStoryDurationSync, syncStoryDurationsForPart } from '../storyDurationSync.js'
 import {
 	DBRundown,
 	IpcOperationType,
@@ -32,6 +33,7 @@ import type { AuthenticatedSocket } from '../auth/socketAuth'
 import { forbidRundownMutation } from '../auth/roles'
 import { isValidIanaTimeZone, retimeTimestampToDate } from '../dailyGenerationTime'
 import { normalizeRundownMediaFolderPath } from '../rundownMediaFolder.js'
+import { getRundownClipsFolderPath, rebaseDatedClipPath } from '../media.js'
 
 
 export async function mutateRundown(rundown: Rundown): Promise<MutatedRundown> {
@@ -49,7 +51,15 @@ export async function mutateRundown(rundown: Rundown): Promise<MutatedRundown> {
 	}
 }
 
-export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: Rundown) {
+/**
+ * `updateOnly`: a follow-up refresh (presenter resync) — never falls back to create, so a
+ * rundown Core removed or never received is not resurrected; a pending first sync creates it.
+ */
+export async function sendRundownDiffToCore(
+	oldDocument: Rundown,
+	newDocument: Rundown,
+	options?: { updateOnly?: boolean }
+) {
 	const wasSynced = oldDocument.sync && !oldDocument.isTemplate
 	const willSync = newDocument.sync && !newDocument.isTemplate
 
@@ -100,7 +110,7 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 		// The rundown was synced and still should be synced (so we send an update to core)
 		const released = await enqueueCoreSend(async () => {
 			if (rundownPublishMustDefer(newDocument.id)) {
-				markRundownRepublishPending(newDocument.id)
+				markRundownRepublishPending(newDocument.id, options?.updateOnly)
 				return { result: undefined, released: [] as string[] }
 			}
 			const seqAtPreparation = currentDependencySeq()
@@ -109,6 +119,7 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 			try {
 				result = await coreHandler.core.coreMethods.dataRundownUpdate(mutated)
 			} catch (updateError) {
+				if (options?.updateOnly) throw updateError
 				// Core rejects updates for rundowns it never received — a first sync
 				// deferred behind a move dependency wakes into exactly this path, and
 				// without the fallback it would fail forever. Mirrors the segment-level
@@ -116,7 +127,7 @@ export async function sendRundownDiffToCore(oldDocument: Rundown, newDocument: R
 				try {
 					result = await coreHandler.core.coreMethods.dataRundownCreate(mutated)
 				} catch {
-					markRundownRepublishPending(newDocument.id)
+					markRundownRepublishPending(newDocument.id, options?.updateOnly)
 					throw updateError
 				}
 			}
@@ -255,6 +266,12 @@ export const mutations = {
 
 					if (copiedSegments.error) {
 						throw new Error('Copying the segments into the rundown failed')
+					}
+
+					// Generating a show from a template moves its clips to the show's day; duplicating
+					// a template (copy stays a template) keeps its reference clips as they are.
+					if (sourceRundown.isTemplate && !createArgs.isTemplate) {
+						await rebaseTemplateClipsToRundownDay(newRundown.id)
 					}
 
 					const { result: partsResult, error: partsResultReadError } = await partMutations.read({
@@ -505,7 +522,7 @@ export function registerRundownsHandlers(socket: Socket, io: Server) {
 				break
 			case IpcOperationType.Update:
 				{
-					const { result, error } = await handleUpdateRundown(payload)
+					const { result, error } = await handleUpdateRundown(payload, io)
 					// Errors must be serialized explicitly: Error.message is not enumerable.
 					callback({
 						result,
@@ -568,7 +585,7 @@ async function handleCopyRundown(payload: MutationRundownCopy) {
 
 	return { result, error: returnedError }
 }
-async function handleUpdateRundown(payload: MutationRundownUpdate) {
+async function handleUpdateRundown(payload: MutationRundownUpdate, io?: Server) {
 	{
 		let returnedError: unknown | Error | undefined
 
@@ -577,6 +594,8 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 
 		if (updateError) returnedError = updateError
 
+		// Publish the save right away, from the snapshot it just wrote — the same ordering as
+		// any other save, so sync on/off and deletes reconcile exactly as before.
 		if (document && 'id' in document && result) {
 			try {
 				await sendRundownDiffToCore(document, result)
@@ -586,7 +605,42 @@ async function handleUpdateRundown(payload: MutationRundownUpdate) {
 			}
 		}
 
-		return { result, error: returnedError }
+		// New presenter = new CPS: recompute stored script times, then push them to Core.
+		// Any save that carries presenterId also recomputes, so re-saving retries a failed resync.
+		if (
+			document &&
+			'id' in document &&
+			result &&
+			((document.presenterId ?? null) !== (result.presenterId ?? null) ||
+				Object.prototype.hasOwnProperty.call(payload, 'presenterId'))
+		) {
+			try {
+				await resyncRundownStoryDurations(result.id, io)
+			} catch (error) {
+				// Other parts may have committed new durations — still publish them below.
+				console.error('Failed to resync story durations after presenter change', error)
+				returnedError = error
+			}
+			try {
+				// The resync took a while: send the rundown as it is now. (current, current) can
+				// only update a still-synced rundown — never create or delete; a rundown that
+				// was deleted or unsynced meanwhile is left to the save/delete that did it.
+				const { result: current, error: readError } = await mutations.readOne(result.id)
+				if (current) await sendRundownDiffToCore(current, current, { updateOnly: true })
+				else if (readError && !/not found/i.test(readError.message)) throw readError
+			} catch (error) {
+				console.error('Failed to publish resynced durations', error)
+				returnedError ??= error
+			}
+		}
+
+		// Other tabs keep rundown docs in their store — push the saved one (presenter, times, name).
+		// Re-read: a later save may have landed while this one waited on resync / Core.
+		// The sender gets the same latest copy, falling back to its own save if the re-read fails.
+		const latest = result ? ((await mutations.readOne(result.id)).result ?? result) : undefined
+		if (latest && io) io.emit('rundowns:update', latest)
+
+		return { result: latest, error: returnedError }
 	}
 }
 async function handleDeleteRundown(payload: MutationRundownDelete) {
@@ -642,6 +696,72 @@ async function handleDeleteRundown(payload: MutationRundownDelete) {
 		// client must drop the entry even when the Core delete failed, otherwise the
 		// store keeps a zombie the backend no longer knows about.
 		return { committed: deleteError === undefined, error: deleteError ?? coreError }
+	}
+}
+
+/**
+ * A template's clip paths still point at the date folder they were picked from.
+ * Move them to the generated rundown's own clips folder (same filename), so
+ * fixed-name clips (HEADLINE1–3) wait for today's file instead of showing
+ * yesterday's as ready.
+ */
+export async function rebaseTemplateClipsToRundownDay(rundownId: string): Promise<void> {
+	const dayFolder = getRundownClipsFolderPath(rundownId)
+	const { result, error } = await piecesMutations.read({ rundownId })
+	if (error) throw error
+	const pieces = Array.isArray(result) ? result : result ? [result] : []
+	for (const piece of pieces) {
+		const changed: Record<string, string> = {}
+		for (const [key, value] of Object.entries(piece.payload ?? {})) {
+			const rebased = rebaseDatedClipPath(value, dayFolder)
+			if (rebased !== undefined && rebased !== value) changed[key] = rebased
+		}
+		if (Object.keys(changed).length === 0) continue
+		const { error: updateError } = await piecesMutations.update({ ...piece, payload: changed })
+		if (updateError) throw updateError
+	}
+}
+
+/** Recompute and broadcast stored story/piece durations for every part of a rundown. */
+async function resyncRundownStoryDurations(rundownId: string, io?: Server): Promise<void> {
+	const partIds = db.prepare(`SELECT id FROM parts WHERE rundownId = ?`).all(rundownId) as Array<{ id: string }>
+	let firstError: unknown
+	// Keep going past a failing part so one bad story doesn't strand the rest on the old CPS.
+	for (const { id } of partIds) {
+		try {
+			await syncStoryDurationsForPart(id)
+			if (io) broadcastStoryDurationSync(io, id)
+		} catch (error) {
+			firstError ??= error
+		}
+	}
+	if (firstError) throw firstError
+}
+
+/**
+ * A presenter's reading speed (or role) changed: recompute every rundown they
+ * present and resend it to Core so on-air times match the editor.
+ */
+export async function resyncRundownsForPresenter(userId: string, io?: Server): Promise<void> {
+	// The id lives in its own column — stored documents don't carry it.
+	const rows = db
+		.prepare(`SELECT id FROM rundowns WHERE json_extract(document, '$.presenterId') = ?`)
+		.all(userId) as Array<{ id: string }>
+	for (const { id } of rows) {
+		try {
+			await resyncRundownStoryDurations(id, io)
+		} catch (error) {
+			// Other parts may have committed new durations — still publish them below.
+			console.error(`Failed to resync rundown ${id} after presenter change`, error)
+		}
+		try {
+			// Re-read after the resync: sync may have been switched off meanwhile, and a
+			// stale "synced" snapshot would push the rundown back into Core.
+			const { result: current } = await mutations.readOne(id)
+			if (current) await sendRundownDiffToCore(current, current, { updateOnly: true })
+		} catch (error) {
+			console.error(`Failed to publish resynced rundown ${id}`, error)
+		}
 	}
 }
 

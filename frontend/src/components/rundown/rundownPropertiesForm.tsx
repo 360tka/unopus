@@ -12,6 +12,7 @@ import { DeleteRundownButton } from './deleteRundownButton'
 import { ReprobeClipLengthsButton } from './reprobeClipLengthsButton'
 import { useToasts } from '../toasts/useToasts'
 import { ensureRundownMediaFolder } from '~/lib/mediaApi'
+import { usePresenters } from '~/hooks/useRundownScriptCps'
 
 export function RundownPropertiesForm({ rundown }: { rundown: Rundown }) {
 	const dispatch = useAppDispatch()
@@ -29,6 +30,9 @@ export function RundownPropertiesForm({ rundown }: { rundown: Rundown }) {
 	const liveRundown = useAppSelector(
 		(state) => state.rundowns.find((r) => r.id === rundown.id) ?? rundown
 	)
+
+	const presenters = usePresenters()
+	const siteCps = useAppSelector((state) => state.settings.settings?.scriptCps)
 
 	const form = useForm({
 		defaultValues: liveRundown,
@@ -239,6 +243,37 @@ export function RundownPropertiesForm({ rundown }: { rundown: Rundown }) {
 							</Form.Group>
 							<FieldInfo field={field} />
 						</>
+					)}
+				/>
+
+				<form.Field
+					name="presenterId"
+					children={(field) => (
+						<Form.Group className="mb-3">
+							<Form.Label htmlFor={field.name}>Presenter:</Form.Label>
+							<Form.Select
+								id={field.name}
+								name={field.name}
+								value={field.state.value ?? ''}
+								onBlur={field.handleBlur}
+								onChange={(e) => field.handleChange(e.target.value || null)}
+							>
+								<option value="">Site default{siteCps ? ` (${siteCps} CPS)` : ''}</option>
+								{presenters.map((p) => (
+									<option key={p.id} value={p.id}>
+										{p.displayName}
+										{p.scriptCps ? ` (${p.scriptCps} CPS)` : ''}
+									</option>
+								))}
+								{field.state.value &&
+									!presenters.some((p) => p.id === field.state.value) && (
+										<option value={field.state.value}>Former presenter (site default)</option>
+									)}
+							</Form.Select>
+							<Form.Text className="text-muted">
+								Script reading times use this person's reading speed for everyone.
+							</Form.Text>
+						</Form.Group>
 					)}
 				/>
 
