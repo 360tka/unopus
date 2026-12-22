@@ -230,12 +230,12 @@ const NEWS_TRANSCRIPT_MAX_POLLS = 400
 function NewsTranscriptPanel({
 	path,
 	piece,
-	onSaved
+	fieldId
 }: {
 	path: string
 	piece: Piece
-	/** Mirror the saved transcript into the open form so its next Save doesn't send the old one back. */
-	onSaved: (transcriptJson: string) => void
+	/** Payload key of this clip field; insert only for the clip saved there. */
+	fieldId: string
 }) {
 	const dispatch = useAppDispatch()
 	const toasts = useToasts()
@@ -301,11 +301,8 @@ function NewsTranscriptPanel({
 
 	const done = result?.status === 'done' ? result : undefined
 	// Timings are written straight to the stored piece: only for the clip it has saved, not an unsaved pick.
-	const committedPaths = [
-		latestRef.current.piece.payload?.fileName,
-		latestRef.current.piece.payload?.iluFile
-	].map((value) => (typeof value === 'string' ? value.trim() : ''))
-	const clipCommitted = committedPaths.includes(clipPath)
+	const committedPath = latestRef.current.piece.payload?.[fieldId]
+	const clipCommitted = typeof committedPath === 'string' && committedPath.trim() === clipPath
 	const savedState = savedNewsTranscriptState(
 		parseSavedNewsTranscript(latestRef.current.piece.payload?.transcript),
 		clipPath,
@@ -325,15 +322,23 @@ function NewsTranscriptPanel({
 				lines: done.lines ?? [],
 				words: done.words ?? []
 			}
-			const latestPiece = latestRef.current.piece
-			const transcriptJson = JSON.stringify(transcript)
-			// Payload is deep-merged on the backend: only `transcript` changes.
+			const { id, playlistId, rundownId, segmentId, partId } = latestRef.current.piece
+			// Transcript-only patch: absent keys stay as stored and the payload is deep-merged, so
+			// nothing else on the piece can be overwritten by this snapshot.
 			// The socket ack resolves with an error value on failure — only a returned entity is a commit.
 			const savedPiece = await dispatch(
-				updatePiece({ piece: { ...latestPiece, payload: { transcript: transcriptJson } } })
+				updatePiece({
+					piece: {
+						id,
+						playlistId,
+						rundownId,
+						segmentId,
+						partId,
+						payload: { transcript: JSON.stringify(transcript) }
+					} as unknown as Piece // partial patch: the backend merges only supplied keys
+				})
 			).unwrap()
-			if (savedPiece?.id !== latestPiece.id) throw new Error('Saving the word timings on the clip failed')
-			onSaved(transcriptJson)
+			if (savedPiece?.id !== id) throw new Error('Saving the word timings on the clip failed')
 			const text = (done.text ?? '').trim()
 			const latestPart = latestRef.current.part
 			// Retry-safe: a repeat click (or a retry after a failed script write) never adds a second copy.
@@ -685,9 +690,7 @@ function PayloadField({
 										<NewsTranscriptPanel
 											path={typeof field.state.value === 'string' ? field.state.value : ''}
 											piece={piece}
-											onSaved={(transcriptJson) =>
-												form.setFieldValue('payload.transcript' as 'payload', transcriptJson as never)
-											}
+											fieldId={fieldInfo.id}
 										/>
 									</>
 								)}
@@ -832,6 +835,8 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 				piece.payload,
 				Boolean(form.getFieldMeta('payload.volume' as 'payload')?.isDirty)
 			) as Record<string, PayloadValue>
+			// The transcript panel owns `transcript`; a form Save must never write back the copy it loaded.
+			delete mergedPayload.transcript
 			if (piece.pieceType === 'wipe') {
 				mergedPayload.cutPoint = resolveWipeCutPointMs({ payload: mergedPayload })
 			}

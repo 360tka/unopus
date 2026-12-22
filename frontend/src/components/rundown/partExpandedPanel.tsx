@@ -212,7 +212,9 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 				latest.size === anchor.transcript.size &&
 				latest.mtime === anchor.transcript.mtime &&
 				again?.seconds === anchor.seconds &&
-				again.transcript.path === anchor.transcript.path
+				again.transcript.path === anchor.transcript.path &&
+				again.transcript.size === latest.size &&
+				again.transcript.mtime === latest.mtime
 			) {
 				startSeconds = anchor.seconds
 			}
@@ -221,10 +223,19 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		// keeps its name, duration and payload (payload is deep-merged on the backend).
 		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
 		if (!current) return
+		const { id, playlistId, rundownId, segmentId, partId } = current
 		try {
 			await dispatch(
 				updatePiece({
-					piece: { ...current, start: startSeconds, payload: { scriptOffset } }
+					piece: {
+						id,
+						playlistId,
+						rundownId,
+						segmentId,
+						partId,
+						start: startSeconds,
+						payload: { scriptOffset }
+					} as unknown as Piece // partial patch: the backend merges only supplied keys
 				})
 			).unwrap()
 		} catch (e) {

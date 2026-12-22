@@ -70,11 +70,12 @@ export function transcriptCueStartSeconds(
 		const saved = parseSavedNewsTranscript(clip.payload?.transcript)
 		const text = saved?.text?.trim()
 		if (!saved || !text || saved.words.length === 0) continue
-		// A transcript left over from a previously picked clip must not time cues for the new one.
-		const clipPath = [clip.payload?.fileName, clip.payload?.iluFile].find(
-			(value): value is string => typeof value === 'string' && value.trim() !== ''
+		// A transcript left over from a previously picked clip must not time cues for the new one:
+		// some clip field of the piece must still hold the transcribed path.
+		const holdsPath = Object.values(clip.payload ?? {}).some(
+			(value) => typeof value === 'string' && value.trim() === saved.path
 		)
-		if (clipPath?.trim() !== saved.path) continue
+		if (!holdsPath) continue
 		const at = script.indexOf(text)
 		if (at < 0 || offset < at || offset > at + text.length) continue
 		const rel = offset - at
