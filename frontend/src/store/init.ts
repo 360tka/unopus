@@ -5,9 +5,9 @@ import { loadTypeManifest } from './typeManifest'
 import { initPlaylists } from './playlists'
 import { initRundowns, replaceRundown } from './rundowns'
 import { loadSettings } from './settings'
-import { pushPiece } from './pieces'
-import { pushPart } from './parts'
-import { pushSegment } from './segments'
+import { loadPieces, pushPiece } from './pieces'
+import { loadParts, pushPart } from './parts'
+import { loadSegments, pushSegment } from './segments'
 import { setPresenceFocuses, type PresenceFocus } from './presence'
 import { setRundownPlayoutState, type RundownPlayoutState } from './playout'
 import { getSocket } from '~/lib/socket'
@@ -54,25 +54,44 @@ export function initStore(dispatch: AppDispatch): void {
 		dispatch(updateConnectionStatus(newInfo))
 	})
 
+	// Reload the open rundown without blanking it. Deletes broadcast an empty row list
+	// (no ids), and upserts alone never drop a row another editor removed.
+	let refreshTimer: ReturnType<typeof setTimeout> | undefined
+	const refreshOpenRundown = () => {
+		clearTimeout(refreshTimer)
+		refreshTimer = setTimeout(() => {
+			dispatch((d, getState) => {
+				const { segments, parts, pieces } = getState()
+				if (segments.rundownId) d(loadSegments({ rundownId: segments.rundownId, silent: true }))
+				if (parts.rundownId) d(loadParts({ rundownId: parts.rundownId, silent: true }))
+				if (pieces.rundownId) d(loadPieces({ rundownId: pieces.rundownId, silent: true }))
+			})
+		}, 150)
+	}
+
 	ipcAPI.onPiecesUpdate((update) => {
-		dispatch(pushPiece(update.pieces ? update.pieces : []))
+		if (!update.pieces?.length) return refreshOpenRundown()
+		dispatch(pushPiece(update.pieces))
 	})
 	ipcAPI.onPartsUpdate((update) => {
-		dispatch(pushPart(update.parts ? update.parts : []))
+		if (!update.parts?.length) return refreshOpenRundown()
+		dispatch(pushPart(update.parts))
 	})
 	ipcAPI.onSegmentsUpdate((update) => {
-		dispatch(pushSegment(update.segments ? update.segments : []))
+		if (!update.segments?.length) return refreshOpenRundown()
+		dispatch(pushSegment(update.segments))
 	})
 
 	getSocket().on('rundowns:update', (rundown: Rundown) => {
 		if (rundown && typeof rundown.id === 'string') dispatch(replaceRundown(rundown))
 	})
-	// Broadcasts missed while disconnected (presenter, times, name) — reload the list on reconnect.
+	// Broadcasts missed while disconnected (deletes, presenter, times, name) — reload on reconnect.
 	getSocket().io.on('reconnect', () => {
 		ipcAPI
 			.getRundowns()
 			.then((rundowns) => dispatch(initRundowns(rundowns)))
 			.catch((error) => console.error('Error reloading rundowns after reconnect:', error))
+		refreshOpenRundown()
 	})
 
 	getSocket().on('presence:update', (focuses: PresenceFocus[]) => {

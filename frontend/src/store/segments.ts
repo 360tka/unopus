@@ -16,6 +16,8 @@ import { loadParts } from './parts'
 
 export interface LoadSegmentsPayload {
 	rundownId: string
+	/** Background refresh: keep the rows on screen until the new ones arrive. */
+	silent?: boolean
 }
 export interface NewSegmentPayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -154,8 +156,9 @@ const segmentsSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadSegments.pending, (state, action) => {
-				state.status = 'pending'
 				state.loadRequestId = action.meta.requestId
+				if (action.meta.arg.silent) return
+				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.
 				state.rundownId = action.meta.arg.rundownId
@@ -173,6 +176,8 @@ const segmentsSlice = createSlice({
 			})
 			.addCase(loadSegments.rejected, (state, action) => {
 				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
+				// A failed background refresh keeps the stale rows rather than blanking the editor.
+				if (action.meta.arg.silent) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.segments = []
