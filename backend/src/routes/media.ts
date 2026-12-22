@@ -157,6 +157,13 @@ export function registerMediaRoutes(app: Application): void {
 			res.status(400).json({ error: 'Missing path' })
 			return
 		}
+		// Same scope as the file/Whisper routes: only paths inside the ingest media root.
+		try {
+			resolveMediaAbsolutePath(mediaPath)
+		} catch {
+			res.status(400).json({ error: 'Invalid media path' })
+			return
+		}
 
 		const url = new URL(baseUrl)
 		url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/news/transcript`

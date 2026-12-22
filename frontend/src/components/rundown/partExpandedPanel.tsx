@@ -183,6 +183,8 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 	const store = useAppStore()
 	const scriptRef = useRef(script)
 	scriptRef.current = script
+	const readOnlyRef = useRef(readOnly)
+	readOnlyRef.current = readOnly
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
 		// Every placement in this panel (drops and Cue at start/end) supersedes a pending upgrade.
 		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
@@ -232,7 +234,9 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 			!current ||
 			current.start !== estimate ||
 			current.payload?.scriptOffset !== scriptOffset ||
-			scriptRef.current !== scriptAtDrop
+			scriptRef.current !== scriptAtDrop ||
+			// The story may have become locked (on air) while the Mac answered.
+			readOnlyRef.current
 		) {
 			return
 		}
