@@ -86,6 +86,8 @@ export const clonePiecesFromPartToPart = createAppAsyncThunk(
 interface PiecesState {
 	rundownId: string | null
 	loadRequestId: string | null
+	/** Bumped by every live push: a background refresh read before it must not overwrite it. */
+	pushSeq: number
 	pieces: Piece[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -108,6 +110,7 @@ const piecesSlice = createSlice({
 	initialState: {
 		rundownId: null,
 		loadRequestId: null,
+		pushSeq: 0,
 		pieces: [],
 		status: 'idle',
 		error: null
@@ -117,14 +120,16 @@ const piecesSlice = createSlice({
 		 * Background resync (init.ts): all three collections are read first and committed together.
 		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
 		 */
-		refreshPieces: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pieces: Piece[] } }) => {
+		refreshPieces: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pushSeq: number; pieces: Piece[] } }) => {
 			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.pushSeq !== action.payload.pushSeq) return
 			if (state.status === 'pending') return
 			state.pieces = action.payload.pieces
 			state.status = 'succeeded'
 			state.error = null
 		},
 		pushPiece: (state, action: { type: string; payload: Piece | Piece[] }) => {
+			state.pushSeq++
 			const pieces = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.pieces.map((p) => [p.id, p]))
 

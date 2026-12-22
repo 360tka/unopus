@@ -64,6 +64,14 @@ export function initStore(dispatch: AppDispatch): void {
 		refreshTimer = setTimeout(() => {
 			dispatch(async (d, getState) => {
 				const { segments, parts, pieces } = getState()
+				const pushedSince = () => {
+					const now = getState()
+					return (
+						now.segments.pushSeq !== segments.pushSeq ||
+						now.parts.pushSeq !== parts.pushSeq ||
+						now.pieces.pushSeq !== pieces.pushSeq
+					)
+				}
 				const rundownId = segments.rundownId
 				if (!rundownId || parts.rundownId !== rundownId || pieces.rundownId !== rundownId) return
 				try {
@@ -73,9 +81,12 @@ export function initStore(dispatch: AppDispatch): void {
 						ipcAPI.getPieces(rundownId)
 					])
 					if (![segmentRows, partRows, pieceRows].every(Array.isArray)) throw new Error('Refresh read failed')
-					d(refreshSegments({ rundownId, loadRequestId: segments.loadRequestId, segments: segmentRows }))
-					d(refreshParts({ rundownId, loadRequestId: parts.loadRequestId, parts: partRows }))
-					d(refreshPieces({ rundownId, loadRequestId: pieces.loadRequestId, pieces: pieceRows }))
+					// A live push landed while reading: these rows may be older than it. Read again — that is
+					// not a read failure, so it keeps the retry budget (ends once editing pauses for a read).
+					if (pushedSince()) return refreshOpenRundown(retriesLeft, 500)
+					d(refreshSegments({ rundownId, loadRequestId: segments.loadRequestId, pushSeq: segments.pushSeq, segments: segmentRows }))
+					d(refreshParts({ rundownId, loadRequestId: parts.loadRequestId, pushSeq: parts.pushSeq, parts: partRows }))
+					d(refreshPieces({ rundownId, loadRequestId: pieces.loadRequestId, pushSeq: pieces.pushSeq, pieces: pieceRows }))
 				} catch (error) {
 					console.warn('Rundown refresh failed:', error)
 					if (retriesLeft > 0) refreshOpenRundown(retriesLeft - 1, 2000)

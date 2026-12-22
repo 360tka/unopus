@@ -907,8 +907,13 @@ async function subtitleCuesJson(
 			})
 		])
 		if (!isSameMediaVersion(source, current)) return undefined
-		// The probed length the clip itself exports, so cue cut-off matches playback.
-		const sourceDuration = (await exported)[pieces.indexOf(source.piece)].attributes.sourceDuration
+		// The probed length the clip itself exports, so cue cut-off matches playback — only when it was
+		// probed from the transcribed file (the probe prefers fileName over e.g. a transcribed iluFile).
+		const probedPath = EXPORT_CLIP_PAYLOAD_KEYS.map((key) => source.piece.payload?.[key]).find(
+			(value): value is string => typeof value === 'string' && value.trim() !== ''
+		)?.trim()
+		const sourceDuration =
+			probedPath === source.path ? (await exported)[pieces.indexOf(source.piece)].attributes.sourceDuration : undefined
 		const cues = subtitleCues(piece, source, sourceDuration)
 		return cues.length ? JSON.stringify(cues) : undefined
 	} catch (error) {
@@ -930,7 +935,7 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 		// Awaited (and rethrown) below; this only stops a rejection during a pending cue stat from crashing Node.
 		exported.catch(() => undefined)
 		const cues = await Promise.all(
-			pieces.map((piece) => (piece.pieceType === 'subtitles' ? subtitleCuesJson(piece, pieces, exported) : undefined))
+			pieces.map((piece) => (piece.pieceType === 'subtitles' && !piece.skip ? subtitleCuesJson(piece, pieces, exported) : undefined))
 		)
 		const mutated = await exported
 		cues.forEach((json, index) => {

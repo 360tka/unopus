@@ -116,6 +116,8 @@ export const removeSegment = createAppAsyncThunk(
 interface SegmentsState {
 	rundownId: string | null
 	loadRequestId: string | null
+	/** Bumped by every live push: a background refresh read before it must not overwrite it. */
+	pushSeq: number
 	segments: Segment[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -138,6 +140,7 @@ const segmentsSlice = createSlice({
 	initialState: {
 		rundownId: null,
 		loadRequestId: null,
+		pushSeq: 0,
 		segments: [],
 		status: 'idle',
 		error: null
@@ -147,14 +150,16 @@ const segmentsSlice = createSlice({
 		 * Background resync (init.ts): all three collections are read first and committed together.
 		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
 		 */
-		refreshSegments: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; segments: Segment[] } }) => {
+		refreshSegments: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pushSeq: number; segments: Segment[] } }) => {
 			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.pushSeq !== action.payload.pushSeq) return
 			if (state.status === 'pending') return
 			state.segments = action.payload.segments
 			state.status = 'succeeded'
 			state.error = null
 		},
 		pushSegment: (state, action: { type: string; payload: Segment | Segment[] }) => {
+			state.pushSeq++
 			const segments = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.segments.map((s) => [s.id, s]))
 
