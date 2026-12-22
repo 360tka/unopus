@@ -57,16 +57,22 @@ export function initStore(dispatch: AppDispatch): void {
 	// Reload the open rundown without blanking it. Deletes broadcast an empty row list
 	// (no ids), and upserts alone never drop a row another editor removed.
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined
-	const refreshOpenRundown = () => {
+	// A failed read keeps its old rows: retry, or the editor shows a mix of old and new collections.
+	const refreshOpenRundown = (retriesLeft = 3, delayMs = 150) => {
 		clearTimeout(refreshTimer)
 		refreshTimer = setTimeout(() => {
-			dispatch((d, getState) => {
+			void dispatch((d, getState) => {
 				const { segments, parts, pieces } = getState()
-				if (segments.rundownId) d(loadSegments({ rundownId: segments.rundownId, silent: true }))
-				if (parts.rundownId) d(loadParts({ rundownId: parts.rundownId, silent: true }))
-				if (pieces.rundownId) d(loadPieces({ rundownId: pieces.rundownId, silent: true }))
+				return Promise.all([
+					segments.rundownId && d(loadSegments({ rundownId: segments.rundownId, silent: true })),
+					parts.rundownId && d(loadParts({ rundownId: parts.rundownId, silent: true })),
+					pieces.rundownId && d(loadPieces({ rundownId: pieces.rundownId, silent: true }))
+				])
+			}).then((results) => {
+				const failed = results.some((r) => r && r.meta.requestStatus === 'rejected')
+				if (failed && retriesLeft > 0) refreshOpenRundown(retriesLeft - 1, 2000)
 			})
-		}, 150)
+		}, delayMs)
 	}
 
 	ipcAPI.onPiecesUpdate((update) => {

@@ -50,6 +50,19 @@ describe('subtitle cues', () => {
 		assert.deepEqual(cuesFor(subtitles, [bad]), [{ start: 1000, end: 2000, text: 'Ok.' }])
 	})
 
+	it('omits cues when a trim-out cannot be placed without the probed length', () => {
+		const subtitles = piece('sub', 11, {}, { pieceType: 'subtitles' })
+		assert.deepEqual(cuesFor(subtitles, [clip, subtitles]), [])
+	})
+
+	it('stops at the file end even without trim-out, and at the clip On air end', () => {
+		const subtitles = piece('sub', 10, {}, { pieceType: 'subtitles' })
+		const untrimmed = piece('clip', 10, { fileName: 'a.mov', transcript: transcript('a.mov', lines) })
+		assert.deepEqual(cuesFor(subtitles, [untrimmed], 10_000).at(-1), { start: 7000, end: 10_000, text: 'Ďakujem za pozvanie.' })
+		const short = { ...untrimmed, duration: 5 } as Piece
+		assert.deepEqual(cuesFor(subtitles, [short], 20_000).at(-1), { start: 4000, end: 5000, text: 'Dobrý deň.' })
+	})
+
 	it('requires the same file version the translation was made for', () => {
 		const source = subtitleSourceForPiece(piece('sub', 10, {}), [clip])!
 		assert.equal(isSameMediaVersion(source, { size: 100, mtimeMs: 1700000000_400 }), true)

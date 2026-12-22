@@ -71,14 +71,20 @@ export function isSameMediaVersion(source: SubtitleSource, current?: { size: num
 /**
  * Timed Slovak subtitles for a `subtitles` piece. Times are rebased from the file onto the
  * subtitles piece (clip start - trimIn - subtitles start); speech trimmed away never airs.
- * `sourceDurationMs` is the probed file length the export sends with the clip.
+ * `sourceDurationMs` is the probed file length the export sends with the clip; cues stop at the
+ * earlier of the trim-out and the clip's On air end.
  */
 export function subtitleCues(subtitles: Piece, source: SubtitleSource, sourceDurationMs: unknown): SubtitleCue[] {
 	const payload = source.piece.payload ?? {}
 	const trimIn = Number(payload.trimIn) || 0
 	const trimOut = Number(payload.trimOut) || 0
 	const sourceMs = Number(sourceDurationMs) || 0
-	const playedEnd = trimOut > 0 && sourceMs > 0 ? sourceMs / 1000 - trimOut : Infinity
+	// Without the probed length a trim-out cut cannot be placed: no cues beats cues over cut speech.
+	if (trimOut > 0 && sourceMs <= 0) return []
+	let playedEnd = sourceMs > 0 ? sourceMs / 1000 - trimOut : Infinity
+	// Editorial On air (seconds from the clip start) can end playback before the file does.
+	const onAir = Number(source.piece.duration)
+	if (onAir > 0) playedEnd = Math.min(playedEnd, trimIn + onAir)
 	const offset = (source.piece.start ?? 0) - trimIn - (subtitles.start ?? 0)
 	const ms = (seconds: number) => Math.round((seconds + offset) * 1000)
 

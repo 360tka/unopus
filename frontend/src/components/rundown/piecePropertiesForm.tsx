@@ -344,6 +344,11 @@ function NewsTranscriptPanel({
 				words: done.words ?? [],
 				...(done.translation ? { translation: done.translation } : {})
 			}
+			// A server without translation must not wipe the one saved for this same file version.
+			const previous = parseSavedNewsTranscript(storedPiece.payload?.transcript)
+			if (!transcript.translation && previous?.translation && savedNewsTranscriptState(previous, clipPath, transcript) === 'current') {
+				transcript.translation = previous.translation
+			}
 			const { id, playlistId, rundownId, segmentId, partId } = latestRef.current.piece
 			// Transcript-only patch: absent keys stay as stored and the payload is deep-merged, so
 			// nothing else on the piece can be overwritten by this snapshot.
