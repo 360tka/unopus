@@ -2,6 +2,8 @@
 export type SavedNewsTranscript = {
 	/** Clip path the transcript was made for (the piece's clip field value). */
 	path: string
+	/** Payload key of that clip field (fileName / iluFile when absent). */
+	field?: string
 	size: number
 	mtime: number
 	language: string
@@ -71,10 +73,11 @@ export function transcriptCueStartSeconds(
 		const text = saved?.text?.trim()
 		if (!saved || !text || saved.words.length === 0) continue
 		// A transcript left over from a previously picked clip must not time cues for the new one:
-		// some clip field of the piece must still hold the transcribed path.
-		const holdsPath = Object.values(clip.payload ?? {}).some(
-			(value) => typeof value === 'string' && value.trim() === saved.path
-		)
+		// the clip field it was made for must still hold the transcribed path.
+		const holdsPath = (saved.field ? [saved.field] : ['fileName', 'iluFile']).some((key) => {
+			const value = clip.payload?.[key]
+			return typeof value === 'string' && value.trim() === saved.path
+		})
 		if (!holdsPath) continue
 		const at = script.indexOf(text)
 		if (at < 0 || offset < at || offset > at + text.length) continue

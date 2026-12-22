@@ -315,6 +315,7 @@ function NewsTranscriptPanel({
 		try {
 			const transcript: SavedNewsTranscript = {
 				path: clipPath,
+				field: fieldId,
 				size: done.size ?? 0,
 				mtime: done.mtime ?? 0,
 				language: done.language ?? '',

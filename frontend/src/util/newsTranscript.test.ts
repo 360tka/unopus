@@ -103,4 +103,11 @@ describe('transcriptCueStartSeconds', () => {
 		const twin = { ...clip, start: 7 }
 		assert.equal(transcriptCueStartSeconds(script, at, [clip, twin]), undefined)
 	})
+	it('checks only the clip field the transcript was made for', () => {
+		const t = JSON.parse(clip.payload.transcript)
+		const custom = { ...clip, payload: { ...clip.payload, fileName: undefined, clipB: saved.path, transcript: JSON.stringify({ ...t, field: 'clipB' }) } }
+		assert.equal(transcriptCueStartSeconds(script, at, [custom])?.seconds, 2.5)
+		const mentionOnly = { ...clip, payload: { ...clip.payload, fileName: 'b.mov', source: saved.path } }
+		assert.equal(transcriptCueStartSeconds(script, at, [mentionOnly]), undefined)
+	})
 })
