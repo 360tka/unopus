@@ -179,10 +179,14 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		}
 	}
 
+	const placementSeqRef = useRef(new Map<string, number>())
 	const store = useAppStore()
 	const scriptRef = useRef(script)
 	scriptRef.current = script
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
+		// Every placement in this panel (drops and Cue at start/end) supersedes a pending upgrade.
+		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
+		placementSeqRef.current.set(piece.id, seq)
 		// Partial patch onto the stored piece: the backend merges only supplied keys (payload deep-merged).
 		const commitStart = (start: number) => {
 			const { id, playlistId, rundownId, segmentId, partId } = piece
@@ -220,7 +224,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		)
 		if (!anchor || anchor.seconds === estimate) return
 		const latest = await newsTranscript(anchor.transcript.path, 'GET').catch(() => undefined)
-		if (latest?.status !== 'done') return
+		if (latest?.status !== 'done' || placementSeqRef.current.get(piece.id) !== seq) return
 		// The delayed result has no authority over anything that changed meanwhile: the upgrade
 		// applies only if this placement is still the stored one and the script is unchanged.
 		const current = store.getState().pieces.pieces.find((p) => p.id === piece.id)
