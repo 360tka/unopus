@@ -341,7 +341,8 @@ function NewsTranscriptPanel({
 				language: done.language ?? '',
 				text: (done.text ?? '').trim(),
 				lines: done.lines ?? [],
-				words: done.words ?? []
+				words: done.words ?? [],
+				...(done.translation ? { translation: done.translation } : {})
 			}
 			const { id, playlistId, rundownId, segmentId, partId } = latestRef.current.piece
 			// Transcript-only patch: absent keys stay as stored and the payload is deep-merged, so

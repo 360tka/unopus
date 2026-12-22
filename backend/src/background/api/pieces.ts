@@ -1,3 +1,4 @@
+import { subtitleCuesForPiece } from '../subtitleCues'
 import {
 	DBPiece,
 	IpcOperationType,
@@ -893,7 +894,14 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
-		return Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
+		const mutated = await Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
+		pieces.forEach((piece, index) => {
+			if (piece.pieceType !== 'subtitles') return
+			// gfx/subtitles plays the clip's translated lines in time with its speech.
+			const cues = subtitleCuesForPiece(piece, pieces)
+			if (cues.length) mutated[index].attributes.cues = JSON.stringify(cues)
+		})
+		return mutated
 	}
 
 	return []

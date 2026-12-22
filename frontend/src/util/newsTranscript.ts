@@ -12,6 +12,8 @@ export type SavedNewsTranscript = {
 	/** Seconds from the start of the file, not the part: subtract trimIn for cue offsets. */
 	lines: { start: number; end: number; text: string }[]
 	words: { start: number; end: number; word: string; probability?: number }[]
+	/** Slovak lines for gfx/subtitles (same file times as `lines`); the export rebases them. */
+	translation?: { language: string; lines: { start: number; end: number; text: string }[] }
 }
 
 /** After a transcript poll: ask the Mac to (re)transcribe, poll again later, or stop. */
