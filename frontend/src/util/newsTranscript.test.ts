@@ -4,6 +4,7 @@ import {
 	nextNewsTranscriptStep,
 	parseSavedNewsTranscript,
 	savedNewsTranscriptState,
+	transcriptCueStartSeconds,
 	type SavedNewsTranscript
 } from './newsTranscript.js'
 
@@ -50,5 +51,46 @@ describe('saved transcript', () => {
 		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 101, mtime: 5 }), 'stale')
 		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 100, mtime: 6 }), 'stale')
 		assert.equal(savedNewsTranscriptState(saved, saved.path, { size: 100 }), 'current')
+	})
+})
+
+describe('transcriptCueStartSeconds', () => {
+	const text = 'Vláda dnes schválila novelu.'
+	const clip = {
+		start: 2,
+		payload: {
+			trimIn: 1,
+			transcript: JSON.stringify({
+				...saved,
+				text,
+				words: [
+					{ start: 1.5, end: 1.9, word: ' Vláda' },
+					{ start: 2.0, end: 2.3, word: ' dnes' },
+					{ start: 2.4, end: 3.0, word: ' schválila' },
+					{ start: 3.1, end: 3.6, word: ' novelu.' }
+				]
+			})
+		}
+	}
+	const script = `Úvod moderátora. ${text}`
+	const at = script.indexOf(text)
+
+	it('maps a drop before a word to that word: clip start + word time - trimIn', () => {
+		assert.equal(transcriptCueStartSeconds(script, at, [clip]), 2.5)
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda dnes '.length, [clip]), 3.4)
+	})
+	it('maps a drop right after a word (before the space) to the next word', () => {
+		assert.equal(transcriptCueStartSeconds(script, at + 'Vláda'.length, [clip]), 3)
+	})
+	it('uses the last word end at the end of the transcript', () => {
+		assert.equal(transcriptCueStartSeconds(script, at + text.length, [clip]), 4.6)
+	})
+	it('falls back outside the transcript, when edited away, or without saved text', () => {
+		assert.equal(transcriptCueStartSeconds(script, 3, [clip]), undefined)
+		assert.equal(transcriptCueStartSeconds('Iný text.', 0, [clip]), undefined)
+		assert.equal(
+			transcriptCueStartSeconds(script, at, [{ start: 0, payload: { fileName: 'a.mov' } }]),
+			undefined
+		)
 	})
 })

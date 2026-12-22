@@ -1,4 +1,4 @@
-import { useForm } from '@tanstack/react-form'
+import { useForm, useStore } from '@tanstack/react-form'
 import { Button, ButtonGroup, Col, Form, Modal, Row, Spinner } from 'react-bootstrap'
 import type {
 	Piece,
@@ -315,6 +315,7 @@ function NewsTranscriptPanel({
 				size: done.size ?? 0,
 				mtime: done.mtime ?? 0,
 				language: done.language ?? '',
+				text: (done.text ?? '').trim(),
 				lines: done.lines ?? [],
 				words: done.words ?? []
 			}
@@ -924,6 +925,9 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 			form.reset(updatedPiece)
 		}
 	})
+	const formStartValue = useStore(form.store, (state) => state.values.start)
+	const formStartSeconds =
+		typeof formStartValue === 'number' && Number.isFinite(formStartValue) ? formStartValue : 0
 
 	return (
 		<div className="piece-properties-form">
@@ -1049,19 +1053,16 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 								<>
 									<Form.Group>
 										<Form.Label htmlFor={field.name} className="small mb-1">
-											Start (s)
+											Start (mm:ss)
 										</Form.Label>
-										<Form.Control
-											size="sm"
+										<ClockDurationInput
 											id={field.name}
 											name={field.name}
-											type="number"
-											value={field.state.value ?? ''}
+											valueSeconds={field.state.value}
+											placeholder="00:00"
+											allowZero
 											onBlur={field.handleBlur}
-											onChange={(e) => {
-												const val = e.target.value
-												field.handleChange(val === '' ? null : Number(val))
-											}}
+											onCommit={(seconds) => field.handleChange(seconds)}
 										/>
 									</Form.Group>
 									<FieldInfo field={field} />
@@ -1089,12 +1090,17 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 									<>
 										<Form.Group>
 											<Form.Label htmlFor={field.name} className="small mb-1">
-												On air (mm:ss)
+												End (mm:ss)
 											</Form.Label>
+											{/* End is a timestamp in the part, like Start; stored as duration = End - Start. */}
 											<ClockDurationInput
 												id={field.name}
 												name={field.name}
-												valueSeconds={field.state.value}
+												valueSeconds={
+													typeof field.state.value === 'number' && field.state.value > 0
+														? formStartSeconds + field.state.value
+														: null
+												}
 												placeholder={
 													piece.pieceType === 'wipe'
 														? wipePlaceholder
@@ -1103,7 +1109,14 @@ export function PiecePropertiesForm({ piece }: { piece: Piece }) {
 															: 'mm:ss'
 												}
 												onBlur={field.handleBlur}
-												onCommit={(seconds) => field.handleChange(seconds)}
+												onCommit={(end) =>
+													// An End at or before Start clears it (default length / until Take).
+													field.handleChange(
+														end !== null && end > formStartSeconds
+															? Math.round((end - formStartSeconds) * 100) / 100
+															: null
+													)
+												}
 											/>
 											{isWipeDefault ? (
 												<Form.Text muted className="small">

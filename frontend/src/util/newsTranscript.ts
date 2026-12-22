@@ -5,13 +5,18 @@ export type SavedNewsTranscript = {
 	size: number
 	mtime: number
 	language: string
+	/** Text as inserted into the story script; anchors drops back onto `words`. */
+	text?: string
 	/** Seconds from the start of the file, not the part: subtract trimIn for cue offsets. */
 	lines: { start: number; end: number; text: string }[]
 	words: { start: number; end: number; word: string; probability?: number }[]
 }
 
 /** After a transcript poll: ask the Mac to (re)transcribe, poll again later, or stop. */
-export function nextNewsTranscriptStep(httpStatus: number, status: string | undefined): 'post' | 'wait' | 'stop' {
+export function nextNewsTranscriptStep(
+	httpStatus: number,
+	status: string | undefined
+): 'post' | 'wait' | 'stop' {
 	// not_requested: never asked, or the Mac's in-memory queue was lost on restart. 409: the clip changed.
 	if ((httpStatus === 404 && status === 'not_requested') || httpStatus === 409) return 'post'
 	return httpStatus === 202 ? 'wait' : 'stop'
@@ -21,7 +26,9 @@ export function parseSavedNewsTranscript(value: unknown): SavedNewsTranscript | 
 	if (typeof value !== 'string' || !value) return undefined
 	try {
 		const parsed = JSON.parse(value) as SavedNewsTranscript
-		return parsed != null && typeof parsed.path === 'string' && Array.isArray(parsed.words) ? parsed : undefined
+		return parsed != null && typeof parsed.path === 'string' && Array.isArray(parsed.words)
+			? parsed
+			: undefined
 	} catch {
 		return undefined
 	}
@@ -42,4 +49,40 @@ export function savedNewsTranscriptState(
 	if (latest?.size !== undefined && latest.size !== saved.size) return 'stale'
 	if (latest?.mtime !== undefined && latest.mtime !== saved.mtime) return 'stale'
 	return 'current'
+}
+
+type ClipLike = { start?: number | null; payload?: Record<string, unknown> | null }
+
+/**
+ * Part-relative start (seconds) for a cue dropped at `offset` inside clip transcript text in
+ * `script`: clip start + (spoken word time - trimIn). Undefined when the offset is not inside
+ * an inserted transcript (callers fall back to the reading-speed estimate).
+ */
+export function transcriptCueStartSeconds(
+	script: string,
+	offset: number,
+	clips: ClipLike[]
+): number | undefined {
+	for (const clip of clips) {
+		const saved = parseSavedNewsTranscript(clip.payload?.transcript)
+		const text = saved?.text?.trim()
+		if (!saved || !text || saved.words.length === 0) continue
+		const at = script.indexOf(text)
+		if (at < 0 || offset < at || offset > at + text.length) continue
+		const rel = offset - at
+		const trimIn = Number(clip.payload?.trimIn) || 0
+		const toPart = (fileSeconds: number) =>
+			Math.max(0, Math.round(((clip.start ?? 0) + fileSeconds - trimIn) * 100) / 100)
+		// Find each Whisper word in the text; the cue takes the word at or right after the drop.
+		let cursor = 0
+		for (const word of saved.words) {
+			const token = word.word.trim()
+			const pos = token ? text.indexOf(token, cursor) : -1
+			if (pos < 0) continue
+			cursor = pos + token.length
+			if (cursor > rel) return toPart(word.start)
+		}
+		return toPart(saved.words[saved.words.length - 1].end)
+	}
+	return undefined
 }

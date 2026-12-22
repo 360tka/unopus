@@ -4,7 +4,8 @@ import { estimateScriptReadingSeconds, formatReadingClock } from './scriptReadin
 /** Character index in the part script where a piece cue sits. */
 export function resolvePieceScriptOffset(piece: Piece, scriptLength: number): number {
 	const raw = piece.payload?.scriptOffset
-	const fromPayload = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : undefined
+	const fromPayload =
+		typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : undefined
 	if (fromPayload !== undefined) {
 		return Math.min(fromPayload, scriptLength)
 	}
@@ -20,6 +21,11 @@ export function formatPieceCueOffset(
 	piece: Piece,
 	cps: number
 ): string {
+	// The piece's real start wins (drag, word-time drop or typed in the form); the reading-speed
+	// estimate is only for pieces without one.
+	if (typeof piece.start === 'number' && Number.isFinite(piece.start) && piece.start >= 0) {
+		return `+${formatReadingClock(piece.start)}`
+	}
 	const text = script ?? ''
 	const offset = resolvePieceScriptOffset(piece, text.length)
 	const preceding = text.slice(0, offset)

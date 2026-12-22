@@ -14,6 +14,7 @@ import { ClockDurationInput } from './clockDurationInput'
 import { DeletePartButton } from './deletePartButton'
 import { filterPieceManifestsForPart, findTypeManifest, toolbarManifests } from '~/util/typeManifest'
 import { resolveEffectiveScriptCps } from '~/util/scriptReadingTime'
+import { transcriptCueStartSeconds } from '~/util/newsTranscript'
 import { usePresenceFocus } from '~/hooks/usePresence'
 import { useRundownReadinessContext } from '~/hooks/RundownReadinessContext'
 import { useScriptExpand } from '~/hooks/ScriptExpandContext'
@@ -180,7 +181,10 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 	}
 
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number) => {
-		const startSeconds = scriptCps > 0 ? scriptOffset / scriptCps : 0
+		// Inside an inserted clip transcript: the spoken word's real time. Elsewhere: reading speed.
+		const startSeconds =
+			transcriptCueStartSeconds(script, scriptOffset, pieces) ??
+			(scriptCps > 0 ? scriptOffset / scriptCps : 0)
 		try {
 			await dispatch(
 				updatePiece({
