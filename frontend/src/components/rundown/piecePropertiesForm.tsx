@@ -322,6 +322,11 @@ function NewsTranscriptPanel({
 				setPollKey((k) => k + 1)
 				throw new Error('The clip changed since it was transcribed — fetching a new transcript')
 			}
+			// Another editor may have saved a different clip on this piece during that request.
+			const stored = store.getState().pieces.pieces.find((p) => p.id === piece.id)?.payload?.[fieldId]
+			if (typeof stored !== 'string' || stored.trim() !== clipPath) {
+				throw new Error('The clip on this piece changed — transcript not inserted')
+			}
 			const transcript: SavedNewsTranscript = {
 				path: clipPath,
 				field: fieldId,
