@@ -63,6 +63,7 @@ describe('transcriptCueStartSeconds', () => {
 			trimIn: 1,
 			transcript: JSON.stringify({
 				...saved,
+				field: 'fileName',
 				text,
 				words: [
 					{ start: 1.5, end: 1.9, word: ' Vláda' },
@@ -109,5 +110,11 @@ describe('transcriptCueStartSeconds', () => {
 		assert.equal(transcriptCueStartSeconds(script, at, [custom])?.seconds, 2.5)
 		const mentionOnly = { ...clip, payload: { ...clip.payload, fileName: 'b.mov', source: saved.path } }
 		assert.equal(transcriptCueStartSeconds(script, at, [mentionOnly]), undefined)
+	})
+	it('never anchors a transcript saved without its clip field', () => {
+		const t = JSON.parse(clip.payload.transcript)
+		delete t.field
+		const fieldless = { ...clip, payload: { ...clip.payload, transcript: JSON.stringify(t) } }
+		assert.equal(transcriptCueStartSeconds(script, at, [fieldless]), undefined)
 	})
 })
