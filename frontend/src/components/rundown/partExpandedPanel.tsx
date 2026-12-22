@@ -179,7 +179,11 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 		}
 	}
 
+	const placementSeqRef = useRef(new Map<string, number>())
 	const placePieceAtOffset = async (piece: Piece, scriptOffset: number, fixedStart?: number) => {
+		// Latest placement per piece wins: a slow freshness check must not overwrite a newer move.
+		const seq = (placementSeqRef.current.get(piece.id) ?? 0) + 1
+		placementSeqRef.current.set(piece.id, seq)
 		let startSeconds = fixedStart ?? (scriptCps > 0 ? scriptOffset / scriptCps : 0)
 		// Inside an inserted clip transcript: the spoken word's real time, but only while the Mac
 		// confirms the transcribed file version is still the clip on the NAS (no same-name re-cut).
@@ -200,6 +204,7 @@ export function PartExpandedPanel({ part, readOnly = false }: { part: Part; read
 			) {
 				startSeconds = anchor.seconds
 			}
+			if (placementSeqRef.current.get(piece.id) !== seq) return
 		}
 		try {
 			await dispatch(
