@@ -17,7 +17,6 @@ import { loadParts } from './parts'
 export interface LoadSegmentsPayload {
 	rundownId: string
 	/** Background refresh: keep the rows on screen until the new ones arrive. */
-	silent?: boolean
 }
 export interface NewSegmentPayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -144,6 +143,17 @@ const segmentsSlice = createSlice({
 		error: null
 	} as SegmentsState,
 	reducers: {
+		/**
+		 * Background resync (init.ts): all three collections are read first and committed together.
+		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
+		 */
+		refreshSegments: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; segments: Segment[] } }) => {
+			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.status === 'pending') return
+			state.segments = action.payload.segments
+			state.status = 'succeeded'
+			state.error = null
+		},
 		pushSegment: (state, action: { type: string; payload: Segment | Segment[] }) => {
 			const segments = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.segments.map((s) => [s.id, s]))
@@ -157,11 +167,6 @@ const segmentsSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadSegments.pending, (state, action) => {
-				if (action.meta.arg.silent) {
-					// A foreground load already in flight brings fresh rows and owns recovery.
-					if (state.status !== 'pending') state.loadRequestId = action.meta.requestId
-					return
-				}
 				state.loadRequestId = action.meta.requestId
 				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
@@ -181,8 +186,6 @@ const segmentsSlice = createSlice({
 			})
 			.addCase(loadSegments.rejected, (state, action) => {
 				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
-				// A failed background refresh keeps the stale rows rather than blanking the editor.
-				if (action.meta.arg.silent) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.segments = []
@@ -234,5 +237,5 @@ const segmentsSlice = createSlice({
 // Export the auto-generated action creator with the same name
 // export const {} = segmentsSlice.actions
 
-export const { pushSegment } = segmentsSlice.actions
+export const { pushSegment, refreshSegments } = segmentsSlice.actions
 export default segmentsSlice.reducer

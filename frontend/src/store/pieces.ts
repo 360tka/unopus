@@ -15,7 +15,6 @@ import { removeRundown } from './rundowns'
 export interface LoadPiecesPayload {
 	rundownId: string
 	/** Background refresh: keep the rows on screen until the new ones arrive. */
-	silent?: boolean
 }
 export interface NewPiecePayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -114,6 +113,17 @@ const piecesSlice = createSlice({
 		error: null
 	} as PiecesState,
 	reducers: {
+		/**
+		 * Background resync (init.ts): all three collections are read first and committed together.
+		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
+		 */
+		refreshPieces: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pieces: Piece[] } }) => {
+			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.status === 'pending') return
+			state.pieces = action.payload.pieces
+			state.status = 'succeeded'
+			state.error = null
+		},
 		pushPiece: (state, action: { type: string; payload: Piece | Piece[] }) => {
 			const pieces = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.pieces.map((p) => [p.id, p]))
@@ -127,11 +137,6 @@ const piecesSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadPieces.pending, (state, action) => {
-				if (action.meta.arg.silent) {
-					// A foreground load already in flight brings fresh rows and owns recovery.
-					if (state.status !== 'pending') state.loadRequestId = action.meta.requestId
-					return
-				}
 				state.loadRequestId = action.meta.requestId
 				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
@@ -151,8 +156,6 @@ const piecesSlice = createSlice({
 			})
 			.addCase(loadPieces.rejected, (state, action) => {
 				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
-				// A failed background refresh keeps the stale rows rather than blanking the editor.
-				if (action.meta.arg.silent) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.pieces = []
@@ -208,5 +211,5 @@ const piecesSlice = createSlice({
 // Export the auto-generated action creator with the same name
 // export const {} = piecesSlice.actions
 
-export const { pushPiece } = piecesSlice.actions
+export const { pushPiece, refreshPieces } = piecesSlice.actions
 export default piecesSlice.reducer

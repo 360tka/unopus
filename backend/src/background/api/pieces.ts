@@ -890,10 +890,15 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
  * gfx/subtitles plays the playing clip's translated lines in time with its speech. Optional:
  * any failure (bad saved data, unreachable NAS, re-cut file) omits the cues, never the story.
  */
-async function attachSubtitleCues(piece: Piece, pieces: Piece[], mutated: MutatedPiece[], index: number) {
+async function subtitleCuesJson(
+	piece: Piece,
+	pieces: Piece[],
+	exported: Promise<MutatedPiece[]>
+): Promise<string | undefined> {
 	try {
 		const source = subtitleSourceForPiece(piece, pieces)
-		if (!source) return
+		if (!source) return undefined
+		// Runs alongside the duration probes (not after them), so a stalled NAS costs one timeout.
 		const current = await Promise.race([
 			fs.stat(resolveMediaAbsolutePath(source.path)).catch(() => undefined),
 			new Promise<undefined>((resolve) => {
@@ -901,13 +906,14 @@ async function attachSubtitleCues(piece: Piece, pieces: Piece[], mutated: Mutate
 				timer.unref?.()
 			})
 		])
-		if (!isSameMediaVersion(source, current)) return
+		if (!isSameMediaVersion(source, current)) return undefined
 		// The probed length the clip itself exports, so cue cut-off matches playback.
-		const sourceDuration = mutated[pieces.indexOf(source.piece)].attributes.sourceDuration
+		const sourceDuration = (await exported)[pieces.indexOf(source.piece)].attributes.sourceDuration
 		const cues = subtitleCues(piece, source, sourceDuration)
-		if (cues.length) mutated[index].attributes.cues = JSON.stringify(cues)
+		return cues.length ? JSON.stringify(cues) : undefined
 	} catch (error) {
 		console.warn(`Subtitle cues for piece ${piece.id} skipped:`, error)
+		return undefined
 	}
 }
 
@@ -920,12 +926,16 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
-		const mutated = await Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
-		await Promise.all(
-			pieces.map(async (piece, index) => {
-				if (piece.pieceType === 'subtitles') await attachSubtitleCues(piece, pieces, mutated, index)
-			})
+		const exported = Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
+		// Awaited (and rethrown) below; this only stops a rejection during a pending cue stat from crashing Node.
+		exported.catch(() => undefined)
+		const cues = await Promise.all(
+			pieces.map((piece) => (piece.pieceType === 'subtitles' ? subtitleCuesJson(piece, pieces, exported) : undefined))
 		)
+		const mutated = await exported
+		cues.forEach((json, index) => {
+			if (json) mutated[index].attributes.cues = json
+		})
 		return mutated
 	}
 

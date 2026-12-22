@@ -15,7 +15,6 @@ import { removeRundown } from './rundowns'
 export interface LoadPartsPayload {
 	rundownId: string
 	/** Background refresh: keep the rows on screen until the new ones arrive. */
-	silent?: boolean
 }
 export interface NewPartPayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -176,6 +175,17 @@ const partsSlice = createSlice({
 		error: null
 	} as PartsState,
 	reducers: {
+		/**
+		 * Background resync (init.ts): all three collections are read first and committed together.
+		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
+		 */
+		refreshParts: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; parts: Part[] } }) => {
+			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.status === 'pending') return
+			state.parts = action.payload.parts
+			state.status = 'succeeded'
+			state.error = null
+		},
 		pushPart: (state, action: { type: string; payload: Part | Part[] }) => {
 			const parts = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.parts.map((p) => [p.id, p]))
@@ -188,11 +198,6 @@ const partsSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadParts.pending, (state, action) => {
-				if (action.meta.arg.silent) {
-					// A foreground load already in flight brings fresh rows and owns recovery.
-					if (state.status !== 'pending') state.loadRequestId = action.meta.requestId
-					return
-				}
 				state.loadRequestId = action.meta.requestId
 				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
@@ -212,8 +217,6 @@ const partsSlice = createSlice({
 			})
 			.addCase(loadParts.rejected, (state, action) => {
 				if (action.meta.arg.rundownId !== state.rundownId || action.meta.requestId !== state.loadRequestId) return
-				// A failed background refresh keeps the stale rows rather than blanking the editor.
-				if (action.meta.arg.silent) return
 				state.status = 'failed'
 				state.rundownId = action.meta.arg.rundownId
 				state.parts = []
@@ -267,5 +270,5 @@ const partsSlice = createSlice({
 // Export the auto-generated action creator with the same name
 // export const {} = partsSlice.actions
 
-export const { pushPart } = partsSlice.actions
+export const { pushPart, refreshParts } = partsSlice.actions
 export default partsSlice.reducer

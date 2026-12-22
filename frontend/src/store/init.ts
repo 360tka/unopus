@@ -5,9 +5,9 @@ import { loadTypeManifest } from './typeManifest'
 import { initPlaylists } from './playlists'
 import { initRundowns, replaceRundown } from './rundowns'
 import { loadSettings } from './settings'
-import { loadPieces, pushPiece } from './pieces'
-import { loadParts, pushPart } from './parts'
-import { loadSegments, pushSegment } from './segments'
+import { pushPiece, refreshPieces } from './pieces'
+import { pushPart, refreshParts } from './parts'
+import { pushSegment, refreshSegments } from './segments'
 import { setPresenceFocuses, type PresenceFocus } from './presence'
 import { setRundownPlayoutState, type RundownPlayoutState } from './playout'
 import { getSocket } from '~/lib/socket'
@@ -57,20 +57,29 @@ export function initStore(dispatch: AppDispatch): void {
 	// Reload the open rundown without blanking it. Deletes broadcast an empty row list
 	// (no ids), and upserts alone never drop a row another editor removed.
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined
-	// A failed read keeps its old rows: retry, or the editor shows a mix of old and new collections.
+	// All three reads must succeed before any collection is replaced: a partial refresh would mix
+	// old and new rows. On failure keep the previous coherent rows and retry a few times.
 	const refreshOpenRundown = (retriesLeft = 3, delayMs = 150) => {
 		clearTimeout(refreshTimer)
 		refreshTimer = setTimeout(() => {
-			void dispatch((d, getState) => {
+			dispatch(async (d, getState) => {
 				const { segments, parts, pieces } = getState()
-				return Promise.all([
-					segments.rundownId && d(loadSegments({ rundownId: segments.rundownId, silent: true })),
-					parts.rundownId && d(loadParts({ rundownId: parts.rundownId, silent: true })),
-					pieces.rundownId && d(loadPieces({ rundownId: pieces.rundownId, silent: true }))
-				])
-			}).then((results) => {
-				const failed = results.some((r) => r && r.meta.requestStatus === 'rejected')
-				if (failed && retriesLeft > 0) refreshOpenRundown(retriesLeft - 1, 2000)
+				const rundownId = segments.rundownId
+				if (!rundownId || parts.rundownId !== rundownId || pieces.rundownId !== rundownId) return
+				try {
+					const [segmentRows, partRows, pieceRows] = await Promise.all([
+						ipcAPI.getSegments({ rundownId }),
+						ipcAPI.getParts(rundownId),
+						ipcAPI.getPieces(rundownId)
+					])
+					if (![segmentRows, partRows, pieceRows].every(Array.isArray)) throw new Error('Refresh read failed')
+					d(refreshSegments({ rundownId, loadRequestId: segments.loadRequestId, segments: segmentRows }))
+					d(refreshParts({ rundownId, loadRequestId: parts.loadRequestId, parts: partRows }))
+					d(refreshPieces({ rundownId, loadRequestId: pieces.loadRequestId, pieces: pieceRows }))
+				} catch (error) {
+					console.warn('Rundown refresh failed:', error)
+					if (retriesLeft > 0) refreshOpenRundown(retriesLeft - 1, 2000)
+				}
 			})
 		}, delayMs)
 	}
