@@ -44,6 +44,13 @@ describe('subtitle cues', () => {
 		assert.deepEqual(cuesFor(piece('sub', 5, {}, { pieceType: 'subtitles' }), [clip]), [], 'clip starts later')
 	})
 
+	it('skips a later clip whose On air already ended for the one still playing', () => {
+		const subtitles = piece('sub', 20, {}, { pieceType: 'subtitles' })
+		const long = piece('long', 10, { fileName: 'a.mov', transcript: transcript('a.mov', lines) }, { duration: 30 })
+		const ended = piece('short', 12, { fileName: 'c.mov' }, { duration: 3 })
+		assert.equal(subtitleSourceForPiece(subtitles, [long, ended, subtitles])?.piece.id, 'long')
+	})
+
 	it('drops malformed saved lines instead of throwing', () => {
 		const subtitles = piece('sub', 10, {}, { pieceType: 'subtitles' })
 		const bad = piece('clip', 10, { fileName: 'a.mov', transcript: transcript('a.mov', [null, { start: 'x' }, { start: 1, end: 2, text: 'Ok.' }]) })

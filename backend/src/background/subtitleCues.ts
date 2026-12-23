@@ -44,15 +44,20 @@ const isMediaClip = (piece: Piece) =>
 	})
 
 /**
- * The clip playing when the subtitles start (latest non-skipped media clip starting at or before
- * them) and its translation. No translation on that clip → no source: an earlier clip's text
+ * The clip playing when the subtitles start (latest non-skipped media clip that started at or
+ * before them and has not ended by its On air duration) and its translation. No translation on that clip → no source: an earlier clip's text
  * must not caption it.
  */
 export function subtitleSourceForPiece(subtitles: Piece, partPieces: Piece[]): SubtitleSource | undefined {
 	const subtitlesStart = subtitles.start ?? 0
 	const playing = partPieces
 		.filter((piece) => piece.id !== subtitles.id && !piece.skip && isMediaClip(piece))
-		.filter((piece) => (piece.start ?? 0) <= subtitlesStart)
+		// Still playing at the subtitles start: an On air duration (seconds) may already have ended it.
+		.filter((piece) => {
+			const start = piece.start ?? 0
+			const onAir = Number(piece.duration)
+			return start <= subtitlesStart && !(onAir > 0 && start + onAir <= subtitlesStart)
+		})
 		.sort((a, b) => (a.start ?? 0) - (b.start ?? 0))
 		.pop()
 	const translation = playing && savedTranslation(playing)

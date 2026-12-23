@@ -890,31 +890,28 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
  * gfx/subtitles plays the playing clip's translated lines in time with its speech. Optional:
  * any failure (bad saved data, unreachable NAS, re-cut file) omits the cues, never the story.
  */
-async function subtitleCuesJson(
-	piece: Piece,
-	pieces: Piece[],
-	exported: Promise<MutatedPiece[]>
-): Promise<string | undefined> {
+async function subtitleCuesJson(piece: Piece, pieces: Piece[]): Promise<string | undefined> {
 	try {
 		const source = subtitleSourceForPiece(piece, pieces)
 		if (!source) return undefined
-		// Runs alongside the duration probes (not after them), so a stalled NAS costs one timeout.
-		const current = await Promise.race([
-			fs.stat(resolveMediaAbsolutePath(source.path)).catch(() => undefined),
-			new Promise<undefined>((resolve) => {
-				const timer = setTimeout(() => resolve(undefined), EXPORT_PROBE_TIMEOUT_MS)
-				timer.unref?.()
-			})
+		// Version check and the transcribed file's own length (cached probe — not the export's probe,
+		// which prefers fileName over e.g. a transcribed iluFile). Runs alongside the export probes,
+		// so a stalled NAS costs one timeout.
+		// Each bounded on its own: a slow probe must not discard a finished stat (no trim-out needs no length).
+		const bounded = <T>(work: Promise<T>) =>
+			Promise.race([
+				work.catch(() => undefined),
+				new Promise<undefined>((resolve) => {
+					const timer = setTimeout(() => resolve(undefined), EXPORT_PROBE_TIMEOUT_MS)
+					timer.unref?.()
+				})
+			])
+		const [current, seconds] = await Promise.all([
+			bounded(fs.stat(resolveMediaAbsolutePath(source.path))),
+			bounded(probeRelativeMediaDurationSeconds(source.path))
 		])
 		if (!isSameMediaVersion(source, current)) return undefined
-		// The probed length the clip itself exports, so cue cut-off matches playback — only when it was
-		// probed from the transcribed file (the probe prefers fileName over e.g. a transcribed iluFile).
-		const probedPath = EXPORT_CLIP_PAYLOAD_KEYS.map((key) => source.piece.payload?.[key]).find(
-			(value): value is string => typeof value === 'string' && value.trim() !== ''
-		)?.trim()
-		const sourceDuration =
-			probedPath === source.path ? (await exported)[pieces.indexOf(source.piece)].attributes.sourceDuration : undefined
-		const cues = subtitleCues(piece, source, sourceDuration)
+		const cues = subtitleCues(piece, source, seconds ? Math.round(seconds * 1000) : undefined)
 		return cues.length ? JSON.stringify(cues) : undefined
 	} catch (error) {
 		console.warn(`Subtitle cues for piece ${piece.id} skipped:`, error)
@@ -931,13 +928,14 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
-		const exported = Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
-		// Awaited (and rethrown) below; this only stops a rejection during a pending cue stat from crashing Node.
-		exported.catch(() => undefined)
-		const cues = await Promise.all(
-			pieces.map((piece) => (piece.pieceType === 'subtitles' && !piece.skip ? subtitleCuesJson(piece, pieces, exported) : undefined))
-		)
-		const mutated = await exported
+		const [mutated, cues] = await Promise.all([
+			Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece))),
+			Promise.all(
+				pieces.map((piece) =>
+					piece.pieceType === 'subtitles' && !piece.skip ? subtitleCuesJson(piece, pieces) : undefined
+				)
+			)
+		])
 		cues.forEach((json, index) => {
 			if (json) mutated[index].attributes.cues = json
 		})
