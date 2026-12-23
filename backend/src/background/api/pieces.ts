@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises'
+import { isSameMediaVersion, subtitleCues, subtitleSourceForPiece } from '../subtitleCues'
 import {
 	DBPiece,
 	IpcOperationType,
@@ -27,7 +29,7 @@ import { readPieceVolumeDefaults } from '../pieceVolumeDefaultsStore'
 import { resolveSourceEnabled, trimSourceText } from '../sourcePayload'
 import { spliceReorder, resolveReorderTargetIndex } from '../util'
 import { encodeJsonMergePatchClears } from '../jsonMergePatch'
-import { probeRelativeMediaDurationSeconds } from '../media'
+import { probeRelativeMediaDurationSeconds, resolveMediaAbsolutePath } from '../media'
 
 export function comparePieceOrder(a: Piece, b: Piece): number {
 	const rankA = typeof a.rank === 'number' ? a.rank : Number.MAX_SAFE_INTEGER
@@ -884,6 +886,39 @@ export function mutatePieceForExport(piece: Piece): MutatedPiece {
 	}
 }
 
+/**
+ * gfx/subtitles plays the playing clip's translated lines in time with its speech. Optional:
+ * any failure (bad saved data, unreachable NAS, re-cut file) omits the cues, never the story.
+ */
+async function subtitleCuesJson(piece: Piece, pieces: Piece[]): Promise<string | undefined> {
+	try {
+		const source = subtitleSourceForPiece(piece, pieces)
+		if (!source) return undefined
+		// Version check and the transcribed file's own length (cached probe — not the export's probe,
+		// which prefers fileName over e.g. a transcribed iluFile). Runs alongside the export probes,
+		// so a stalled NAS costs one timeout.
+		// Each bounded on its own: a slow probe must not discard a finished stat (no trim-out needs no length).
+		const bounded = <T>(work: Promise<T>) =>
+			Promise.race([
+				work.catch(() => undefined),
+				new Promise<undefined>((resolve) => {
+					const timer = setTimeout(() => resolve(undefined), EXPORT_PROBE_TIMEOUT_MS)
+					timer.unref?.()
+				})
+			])
+		const [current, seconds] = await Promise.all([
+			bounded(fs.stat(resolveMediaAbsolutePath(source.path))),
+			bounded(probeRelativeMediaDurationSeconds(source.path))
+		])
+		if (!isSameMediaVersion(source, current)) return undefined
+		const cues = subtitleCues(piece, source, seconds ? Math.round(seconds * 1000) : undefined)
+		return cues.length ? JSON.stringify(cues) : undefined
+	} catch (error) {
+		console.warn(`Subtitle cues for piece ${piece.id} skipped:`, error)
+		return undefined
+	}
+}
+
 export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedPiece[]> {
 	// Same contract as the segment/part reads above it: a failed read must never
 	// become an empty piece list inside a full-state publish — recovery would
@@ -893,7 +928,21 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 
 	if (pieces && Array.isArray(pieces)) {
 		// Keep skipped pieces so duration / script-mode math can see `skip` (Sofie export filters later).
-		return Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece)))
+		const [mutated, cues] = await Promise.all([
+			Promise.all(pieces.map((piece) => mutatePieceForExportWithProbedSourceDuration(piece))),
+			Promise.all(
+				pieces.map((piece) =>
+					piece.pieceType === 'subtitles' && !piece.skip ? subtitleCuesJson(piece, pieces) : undefined
+				)
+			)
+		])
+		cues.forEach((json, index) => {
+			if (pieces[index].pieceType !== 'subtitles') return
+			// Cues are media-derived only: never forward a stored/editor-supplied value.
+			delete mutated[index].attributes.cues
+			if (json) mutated[index].attributes.cues = json
+		})
+		return mutated
 	}
 
 	return []

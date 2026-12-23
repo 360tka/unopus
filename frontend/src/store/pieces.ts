@@ -14,6 +14,7 @@ import { removeRundown } from './rundowns'
 
 export interface LoadPiecesPayload {
 	rundownId: string
+	/** Background refresh: keep the rows on screen until the new ones arrive. */
 }
 export interface NewPiecePayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -85,6 +86,8 @@ export const clonePiecesFromPartToPart = createAppAsyncThunk(
 interface PiecesState {
 	rundownId: string | null
 	loadRequestId: string | null
+	/** Bumped by every live push: a background refresh read before it must not overwrite it. */
+	pushSeq: number
 	pieces: Piece[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -94,6 +97,7 @@ export const loadPieces = createAppAsyncThunk(
 	'pieces/loadPieces',
 	async (payload: LoadPiecesPayload) => {
 		const pieces = await ipcAPI.getPieces(payload.rundownId)
+		if (!Array.isArray(pieces)) throw new Error('Loading pieces failed')
 		return {
 			rundownId: payload.rundownId,
 			pieces
@@ -106,12 +110,26 @@ const piecesSlice = createSlice({
 	initialState: {
 		rundownId: null,
 		loadRequestId: null,
+		pushSeq: 0,
 		pieces: [],
 		status: 'idle',
 		error: null
 	} as PiecesState,
 	reducers: {
+		/**
+		 * Background resync (init.ts): all three collections are read first and committed together.
+		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
+		 */
+		refreshPieces: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pushSeq: number; pieces: Piece[] } }) => {
+			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.pushSeq !== action.payload.pushSeq) return
+			if (state.status === 'pending') return
+			state.pieces = action.payload.pieces
+			state.status = 'succeeded'
+			state.error = null
+		},
 		pushPiece: (state, action: { type: string; payload: Piece | Piece[] }) => {
+			state.pushSeq++
 			const pieces = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.pieces.map((p) => [p.id, p]))
 
@@ -124,8 +142,8 @@ const piecesSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadPieces.pending, (state, action) => {
-				state.status = 'pending'
 				state.loadRequestId = action.meta.requestId
+				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.
 				state.rundownId = action.meta.arg.rundownId
@@ -198,5 +216,5 @@ const piecesSlice = createSlice({
 // Export the auto-generated action creator with the same name
 // export const {} = piecesSlice.actions
 
-export const { pushPiece } = piecesSlice.actions
+export const { pushPiece, refreshPieces } = piecesSlice.actions
 export default piecesSlice.reducer

@@ -17,7 +17,7 @@ DEST="${1:-${GITHUB_WORKSPACE:-.}/.sofie-demo-assets}"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 
-PINNED_DEMO_ASSETS_REF="6846418a8e482ec9fa83c32c8238b247816ce119"
+PINNED_DEMO_ASSETS_REF="15083d7e179440b8cb65740e4050154bb947cefd"
 DEMO_ASSETS_REF="${DEMO_ASSETS_REF:-$PINNED_DEMO_ASSETS_REF}"
 if [[ ! "$DEMO_ASSETS_REF" =~ ^[0-9a-f]{40}$ ]]; then
 	echo "DEMO_ASSETS_REF must be a full 40-char lowercase commit SHA (got: ${DEMO_ASSETS_REF})" >&2

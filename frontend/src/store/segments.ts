@@ -16,6 +16,7 @@ import { loadParts } from './parts'
 
 export interface LoadSegmentsPayload {
 	rundownId: string
+	/** Background refresh: keep the rows on screen until the new ones arrive. */
 }
 export interface NewSegmentPayload {
 	playlistId: string | null // TODO - this should be handled by the server..
@@ -115,6 +116,8 @@ export const removeSegment = createAppAsyncThunk(
 interface SegmentsState {
 	rundownId: string | null
 	loadRequestId: string | null
+	/** Bumped by every live push: a background refresh read before it must not overwrite it. */
+	pushSeq: number
 	segments: Segment[]
 	status: 'idle' | 'pending' | 'succeeded' | 'failed'
 	error: string | null
@@ -124,6 +127,7 @@ export const loadSegments = createAppAsyncThunk(
 	'segments/loadSegments',
 	async (payload: LoadSegmentsPayload) => {
 		const segments = await ipcAPI.getSegments({ rundownId: payload.rundownId })
+		if (!Array.isArray(segments)) throw new Error('Loading segments failed')
 		return {
 			rundownId: payload.rundownId,
 			segments
@@ -136,12 +140,26 @@ const segmentsSlice = createSlice({
 	initialState: {
 		rundownId: null,
 		loadRequestId: null,
+		pushSeq: 0,
 		segments: [],
 		status: 'idle',
 		error: null
 	} as SegmentsState,
 	reducers: {
+		/**
+		 * Background resync (init.ts): all three collections are read first and committed together.
+		 * Skipped when another load started meanwhile — its rows are newer, or it owns recovery.
+		 */
+		refreshSegments: (state, action: { type: string; payload: { rundownId: string; loadRequestId: string | null; pushSeq: number; segments: Segment[] } }) => {
+			if (state.rundownId !== action.payload.rundownId || state.loadRequestId !== action.payload.loadRequestId) return
+			if (state.pushSeq !== action.payload.pushSeq) return
+			if (state.status === 'pending') return
+			state.segments = action.payload.segments
+			state.status = 'succeeded'
+			state.error = null
+		},
 		pushSegment: (state, action: { type: string; payload: Segment | Segment[] }) => {
+			state.pushSeq++
 			const segments = Array.isArray(action.payload) ? action.payload : [action.payload]
 			const merged = new Map(state.segments.map((s) => [s.id, s]))
 
@@ -154,8 +172,8 @@ const segmentsSlice = createSlice({
 	extraReducers(builder) {
 		builder
 			.addCase(loadSegments.pending, (state, action) => {
-				state.status = 'pending'
 				state.loadRequestId = action.meta.requestId
+				state.status = 'pending'
 				// Keep the requested rundown id through pending/rejected — the route
 				// effect keys on it, and nulling it re-dispatches the load in a loop.
 				state.rundownId = action.meta.arg.rundownId
@@ -224,5 +242,5 @@ const segmentsSlice = createSlice({
 // Export the auto-generated action creator with the same name
 // export const {} = segmentsSlice.actions
 
-export const { pushSegment } = segmentsSlice.actions
+export const { pushSegment, refreshSegments } = segmentsSlice.actions
 export default segmentsSlice.reducer

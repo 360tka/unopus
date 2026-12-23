@@ -333,6 +333,8 @@ function NewsTranscriptPanel({
 			if (store.getState().playout.byRundownId[piece.rundownId]?.lockedPartIds.includes(piece.partId)) {
 				throw new Error('The story is locked on air — transcript not inserted')
 			}
+			// Same file version as shown: the fresh read may already carry a translation the shown one lacked.
+			const translation = fresh.translation ?? done.translation
 			const transcript: SavedNewsTranscript = {
 				path: clipPath,
 				field: fieldId,
@@ -341,7 +343,13 @@ function NewsTranscriptPanel({
 				language: done.language ?? '',
 				text: (done.text ?? '').trim(),
 				lines: done.lines ?? [],
-				words: done.words ?? []
+				words: done.words ?? [],
+				...(translation ? { translation } : {})
+			}
+			// A server without translation must not wipe the one saved for this same file version.
+			const previous = parseSavedNewsTranscript(storedPiece.payload?.transcript)
+			if (!transcript.translation && previous?.translation && savedNewsTranscriptState(previous, clipPath, transcript) === 'current') {
+				transcript.translation = previous.translation
 			}
 			const { id, playlistId, rundownId, segmentId, partId } = latestRef.current.piece
 			// Transcript-only patch: absent keys stay as stored and the payload is deep-merged, so
