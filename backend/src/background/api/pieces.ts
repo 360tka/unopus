@@ -937,6 +937,9 @@ export async function getMutatedPiecesFromPart(partId: string): Promise<MutatedP
 			)
 		])
 		cues.forEach((json, index) => {
+			if (pieces[index].pieceType !== 'subtitles') return
+			// Cues are media-derived only: never forward a stored/editor-supplied value.
+			delete mutated[index].attributes.cues
 			if (json) mutated[index].attributes.cues = json
 		})
 		return mutated

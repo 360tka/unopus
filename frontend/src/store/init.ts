@@ -83,7 +83,14 @@ export function initStore(dispatch: AppDispatch): void {
 					if (![segmentRows, partRows, pieceRows].every(Array.isArray)) throw new Error('Refresh read failed')
 					// A live push landed while reading: these rows may be older than it. Read again — that is
 					// not a read failure, so it keeps the retry budget (ends once editing pauses for a read).
-					if (pushedSince()) return refreshOpenRundown(retriesLeft, 500)
+					// A foreground load owns a slice: commit all three or none, so read again once it settles.
+					const busy = () => {
+						const now = getState()
+						return [now.segments, now.parts, now.pieces].some(
+							(slice, i) => slice.status === 'pending' || slice.loadRequestId !== [segments, parts, pieces][i].loadRequestId
+						)
+					}
+					if (pushedSince() || busy()) return refreshOpenRundown(retriesLeft, 500)
 					d(refreshSegments({ rundownId, loadRequestId: segments.loadRequestId, pushSeq: segments.pushSeq, segments: segmentRows }))
 					d(refreshParts({ rundownId, loadRequestId: parts.loadRequestId, pushSeq: parts.pushSeq, parts: partRows }))
 					d(refreshPieces({ rundownId, loadRequestId: pieces.loadRequestId, pushSeq: pieces.pushSeq, pieces: pieceRows }))
